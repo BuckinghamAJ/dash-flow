@@ -1,0 +1,35 @@
+[project]
+name = "dash-interaction-json"
+version = "0.1.0"
+description = "A simple multi-page Dash application"
+readme = "README.md"
+authors = [
+    { name = "Adam Buckingham", email = "AJBuckingham7@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "dash>=4.5.2",
+]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.6",
+    "ty>=1.1.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+]
+
+[tool.ty.src]
+include = ["app.py", "pages"]
