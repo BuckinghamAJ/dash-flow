@@ -34,3 +34,8 @@
 - Absolute imports (TNA: SHOULD); no `import *`; f-strings only.
 - Logging via `logging` (structured), never `print` in libraries; `logger.exception` in except blocks.
 - Rule of three before abstracting; no speculative generics or config dicts.
+
+## 6. Testing
+- We want to write code that provides as many "pure functions" as possible clear input and output to test against. 
+- IMPORTANT: Keep mocking responses to a minimum. Integration tests are better 9 times out of 10.
+- If implementing integration tests utilize test containers for easy clean up.
