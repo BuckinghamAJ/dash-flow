@@ -7,12 +7,13 @@ input can take (from its `options`/`values` prop), and flags for anything
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import chain
 
 from .layout import component_props, options_for
 from .load import AppSession
-from .models import CallbackSpec, InputRef, JsonObj
+from .models import CallbackSpec, JsonObj, PropRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,8 +21,8 @@ class CallbackSummary:
     """One callback as the agent sees it."""
 
     output: str
-    inputs: tuple[InputRef, ...] = ()
-    state: tuple[InputRef, ...] = ()
+    inputs: tuple[PropRef, ...] = ()
+    state: tuple[PropRef, ...] = ()
     input_values: JsonObj = field(default_factory=dict)
     notes: tuple[str, ...] = ()
     clientside: bool = False
@@ -40,7 +41,7 @@ class CallbackSummary:
         return out
 
 
-def _ref_json(ref: InputRef) -> JsonObj:
+def _ref_json(ref: PropRef) -> JsonObj:
     return {"id": ref.id, "prop": ref.prop}
 
 
@@ -51,7 +52,7 @@ def callback_map(session: AppSession) -> list[CallbackSummary]:
 
 
 def _summary(dep: CallbackSpec, props_by_id: dict[str, JsonObj]) -> CallbackSummary:
-    values = _input_values(dep.inputs + dep.state, props_by_id)
+    values = _input_values(chain(dep.inputs, dep.state), props_by_id)
     notes = []
     if dep.clientside:
         notes.append("clientside: cannot be run by dij")
@@ -67,7 +68,7 @@ def _summary(dep: CallbackSpec, props_by_id: dict[str, JsonObj]) -> CallbackSumm
     )
 
 
-def _input_values(refs: Sequence[InputRef], props_by_id: dict[str, JsonObj]) -> JsonObj:
+def _input_values(refs: Iterable[PropRef], props_by_id: dict[str, JsonObj]) -> JsonObj:
     """{"id.prop": [allowed values]} from options/values props."""
     values: JsonObj = {}
     for ref in refs:

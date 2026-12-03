@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import cast
+from itertools import chain
+from typing import Literal, cast
 
 from .load import AppSession
 from .models import (
@@ -137,16 +138,15 @@ def roles(deps: list[CallbackSpec]) -> dict[str, RoleInfo]:
         )
 
     for dep in deps:
-        for ref in dep.inputs:
+        reads = chain(
+            ((ref, "inputs") for ref in dep.inputs),
+            ((ref, "states") for ref in dep.state),
+        )
+        for ref, role in reads:
             if isinstance(ref.id, str):
                 info = builder(ref.id)
                 info["triggers"].add(dep.output)
-                info["inputs"].add(ref.prop)
-        for ref in dep.state:
-            if isinstance(ref.id, str):
-                info = builder(ref.id)
-                info["triggers"].add(dep.output)
-                info["states"].add(ref.prop)
+                info[role].add(ref.prop)
         for out in dep.outputs:
             info = builder(out.id)
             info["updated_by"].add(dep.output)
@@ -169,7 +169,7 @@ def roles(deps: list[CallbackSpec]) -> dict[str, RoleInfo]:
 def snapshot(
     tree: Children,
     deps: list[CallbackSpec],
-    fmt: str = "tree",
+    fmt: Literal["tree", "flat"] = "tree",
     *,
     frontend: bool = False,
 ) -> NodeView | list[RowView]:
@@ -265,14 +265,13 @@ def fill_defaults(tree: Children, deps: list[CallbackSpec]) -> Children:
     `n_clicks`-style props start at 0; anything else not set in the layout is
     reported by `dij health` instead of being shown.
     """
-    wanted = _props_read_by_callbacks(deps)
-    return _fill(tree, wanted)
+    return _fill(tree, _props_read_by_callbacks(deps))
 
 
 def _props_read_by_callbacks(deps: list[CallbackSpec]) -> dict[str, frozenset[str]]:
     wanted: dict[str, set[str]] = {}
     for dep in deps:
-        for ref in dep.inputs + dep.state:
+        for ref in chain(dep.inputs, dep.state):
             if isinstance(ref.id, str):
                 wanted.setdefault(ref.id, set()).add(ref.prop)
     return {id_: frozenset(props) for id_, props in wanted.items()}

@@ -10,15 +10,15 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from . import layout as L
+from .layout import component_props, options_for
 from .load import AppSession
 from .models import (
     CallbackBody,
     CallbackResponse,
     CallbackSpec,
-    InputRef,
     JsonObj,
     JsonValue,
+    PropRef,
 )
 
 
@@ -107,7 +107,7 @@ def invoke(
     _check_runnable(dep)
     settings_by_key = {setting.key: setting for setting in settings}
 
-    current = L.component_props(session)
+    current = component_props(session)
     inputs = tuple(_value(ref, settings_by_key, current) for ref in dep.inputs)
     state = tuple(_value(ref, settings_by_key, current) for ref in dep.state)
     changed = tuple(settings_by_key) or ((inputs[0].key,) if inputs else ())
@@ -133,7 +133,7 @@ def apply_set(session: AppSession, spec: str) -> SetResult:
     if not deps:
         raise RuntimeError(f"no callback is triggered by {setting.key}")
 
-    current = L.component_props(session)
+    current = component_props(session)
     runnable, blocked = runnable_callbacks(deps)
     changes = [
         change for dep in runnable for change in _changes_for(dep, setting, current, session)
@@ -158,8 +158,8 @@ def explore(session: AppSession, spec: str) -> list[ExploreResult]:
     if not id_:
         raise RuntimeError(f"explore expects id.prop, got {spec!r}")
 
-    current = L.component_props(session)
-    options = L.options_for(id_, prop, current)
+    current = component_props(session)
+    options = options_for(id_, prop, current)
     deps = triggered_by(session, id_, prop)
     if not deps:
         raise RuntimeError(f"no callback is triggered by {id_}.{prop}")
@@ -247,10 +247,10 @@ def _prop_value(outputs: JsonObj, id_: str, prop: str) -> JsonValue:
 
 
 def _value(
-    ref: InputRef,
+    ref: PropRef,
     settings_by_key: dict[str, InputSetting],
     current: dict[str, JsonObj],
-) -> InputRef:
+) -> PropRef:
     """One input/state with its `value` filled in."""
     if not isinstance(ref.id, str):
         raise RuntimeError(f"cannot fill value for pattern-matching ref {ref.key}")

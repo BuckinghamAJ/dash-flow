@@ -22,9 +22,9 @@ from .models import (
     Children,
     ComponentNode,
     HttpResponse,
-    InputRef,
     JsonValue,
     PageInfo,
+    PropRef,
     parse_tree,
 )
 
@@ -126,8 +126,8 @@ class AppSession:
             return self.raw_layout(path)
 
         inputs = (
-            InputRef(id="_pages_location", prop="pathname", value=path),
-            InputRef(id="_pages_location", prop="search", value=""),
+            PropRef(id="_pages_location", prop="pathname", value=path),
+            PropRef(id="_pages_location", prop="search", value=""),
         )
         body = CallbackBody(
             output=nav.output,

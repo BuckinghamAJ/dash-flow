@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import chain
 
 from .layout import component_props
 from .load import AppSession
@@ -98,7 +99,7 @@ def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
     missing = [
         f"{ref.id} (input of {dep.output})"
         for dep in deps
-        for ref in dep.inputs + dep.state
+        for ref in chain(dep.inputs, dep.state)
         if _is_external(ref.id) and ref.id not in ids
     ] + [
         f"{out.id} (output of {dep.output})"
@@ -121,9 +122,9 @@ def _is_external(id_: object) -> bool:
 
 def _check_duplicates(pages: PageLayouts) -> Check:
     dupes = [
-        f"{path}: {', '.join(sorted(_duplicate_ids(tree)))}"
+        f"{path}: {', '.join(sorted(ids))}"
         for path, tree in pages.loaded.items()
-        if _duplicate_ids(tree)
+        if (ids := _duplicate_ids(tree))
     ]
     if dupes:
         return Check(CheckStatus.FAIL, "duplicate component ids: " + "; ".join(dupes))

@@ -1,13 +1,14 @@
 """Typed models for everything that crosses a boundary.
 
 Dash speaks untyped JSON. Everything arriving from it is parsed once, here,
-into frozen models; everything after that is typed. See .pi/STANDARDS.md.
+into frozen models; everything after that is typed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import chain
 from typing import NewType, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -17,9 +18,6 @@ ComponentId = NewType("ComponentId", str)
 type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
 type JsonObj = dict[str, JsonValue]
 type WildcardId = dict[str, JsonValue]
-# A component's children: one node, a scalar (usually text), a plain JSON
-# object, or a mixed list. JsonObj stays last so component dicts match the
-# ComponentNode model first.
 type Children = ComponentNode | str | int | float | bool | None | list[Children] | JsonObj
 
 
@@ -96,8 +94,9 @@ class OutputRef(BaseModel):
         return {"id": self.id, "property": self.prop}
 
 
-class InputRef(BaseModel):
-    """One prop a callback reads, with the value passed to it."""
+class PropRef(BaseModel):
+    """One prop a callback reads (an Input or a State), with the value
+    passed to it when the callback runs."""
 
     # Dash's wire format calls this "property".
     model_config = ConfigDict(frozen=True, populate_by_name=True)
@@ -125,8 +124,8 @@ class CallbackSpec(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     output: str
-    inputs: list[InputRef]
-    state: list[InputRef]
+    inputs: list[PropRef]
+    state: list[PropRef]
     clientside: bool = False
 
     @model_validator(mode="before")
@@ -142,7 +141,7 @@ class CallbackSpec(BaseModel):
 
     @property
     def pattern_matching(self) -> bool:
-        return any(not isinstance(ref.id, str) for ref in self.inputs + self.state)
+        return any(not isinstance(ref.id, str) for ref in chain(self.inputs, self.state))
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +149,8 @@ class CallbackBody:
     """Request body for POST /_dash-update-component."""
 
     output: str
-    inputs: tuple[InputRef, ...]
-    state: tuple[InputRef, ...]
+    inputs: tuple[PropRef, ...]
+    state: tuple[PropRef, ...]
     changed_prop_ids: tuple[str, ...]
 
     def to_wire(self) -> JsonObj:
