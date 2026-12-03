@@ -1,0 +1,59 @@
+[
+  {
+    "output": "counter-output.children",
+    "inputs": [
+      {
+        "id": "counter-btn",
+        "prop": "n_clicks"
+      }
+    ],
+    "state": [],
+    "clientside": false
+  },
+  {
+    "output": "data-graph.figure",
+    "inputs": [
+      {
+        "id": "data-dropdown",
+        "prop": "value"
+      }
+    ],
+    "state": [],
+    "input_values": {
+      "data-dropdown.value": [
+        "growth",
+        "margin"
+      ]
+    },
+    "clientside": false
+  },
+  {
+    "output": ".._pages_content.children..._pages_store.data..",
+    "inputs": [
+      {
+        "id": "_pages_location",
+        "prop": "pathname"
+      },
+      {
+        "id": "_pages_location",
+        "prop": "search"
+      }
+    ],
+    "state": [],
+    "clientside": false
+  },
+  {
+    "output": "_pages_dummy.children",
+    "inputs": [
+      {
+        "id": "_pages_store",
+        "prop": "data"
+      }
+    ],
+    "state": [],
+    "notes": [
+      "clientside: cannot be run by dij"
+    ],
+    "clientside": true
+  }
+]

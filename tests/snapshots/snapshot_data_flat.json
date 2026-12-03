@@ -1,0 +1,27 @@
+[
+  {
+    "id": "data-dropdown",
+    "type": "Dropdown",
+    "role": "input",
+    "options": [
+      "growth",
+      "margin"
+    ],
+    "value": "growth",
+    "clearable": false,
+    "callbacks": [
+      "data-graph.figure"
+    ]
+  },
+  {
+    "id": "data-graph",
+    "type": "Graph",
+    "role": "output",
+    "callbacks": [
+      "data-graph.figure"
+    ],
+    "updated_props": [
+      "figure"
+    ]
+  }
+]

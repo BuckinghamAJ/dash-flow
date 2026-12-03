@@ -1,0 +1,30 @@
+{
+  "type": "Div",
+  "children": [
+    {
+      "type": "H1",
+      "text": "Counter"
+    },
+    {
+      "type": "P",
+      "text": "A simple interactive example."
+    },
+    {
+      "type": "Button",
+      "id": "counter-btn",
+      "text": "Add 1",
+      "n_clicks": 0,
+      "triggers": [
+        "counter-output.children"
+      ]
+    },
+    {
+      "type": "Div",
+      "id": "counter-output",
+      "text": "Clicks: 0",
+      "updated_by": [
+        "counter-output.children"
+      ]
+    }
+  ]
+}

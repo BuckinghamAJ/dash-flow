@@ -164,14 +164,14 @@ warn  clientside callbacks cannot be run by dij (none found)
 - Existing ruff and ty setup
 
 ## Steps
-- [ ] 1. Restructure: `src/` package, move app to `examples/`, add pytest, keep ruff/ty clean
-- [ ] 2. `load.py`: open the app, get layout for a page (including the navigation step)
-- [ ] 3. `layout.py` + `snapshot` command, tree and flat formats
-- [ ] 4. `callbacks.py` + `callbacks` command, with `input_values`
-- [ ] 5. `invoke.py` + `invoke` command
-- [ ] 6. `health.py` + `health` command, with exit codes
-- [ ] 7. Golden snapshot tests in `tests/snapshots/`; review the saved JSON with Adam
-- [ ] 8. README: install, the commands, what each output means, and this "raw Dash JSON vs `dij`" table:
+- [x] 1. Restructure: `src/` package, move app to `examples/`, add pytest, keep ruff/ty clean
+- [x] 2. `load.py`: open the app, get layout for a page (including the navigation step)
+- [x] 3. `layout.py` + `snapshot` command, tree and flat formats
+- [x] 4. `callbacks.py` + `callbacks` command, with `input_values`
+- [x] 5. `invoke.py` + `invoke` command
+- [x] 6. `health.py` + `health` command, with exit codes
+- [x] 7. Golden snapshot tests in `tests/snapshots/`; review the saved JSON with Adam
+- [x] 8. README: install, the commands, what each output means, and this "raw Dash JSON vs `dij`" table:
 
   | With raw Dash JSON | With `dij` |
   |---|---|
@@ -182,7 +182,7 @@ warn  clientside callbacks cannot be run by dij (none found)
   | Building a "run this callback" request is fiddly. I got a 500 doing it by hand. | One flag: `--set data-dropdown.value=margin`. |
   | Health is a plain "OK". It does not check pages, ids, or callbacks. | `health` loads every page and checks every callback reference. |
   | Clientside callbacks fail with a confusing error when run. | Flagged up front as "cannot run". |
-- [ ] 9. Review the primitives list with Adam and choose which to build next
+- [x] 9. Review the primitives list with Adam and choose which to build next
 
 ## Verification
 - `uv run pytest` passes; saved JSON matches; a purposely broken example fails `health`

@@ -20,6 +20,7 @@
 - Ranges via `Annotated[int, Gt(0)]` or constrained types; units via named types (`Temperature`, not bare `float`).
 - `None` is part of the signature (`-> Order | None`); never return `None` to mean "error" — raise typed exceptions.
 - tz-aware datetimes only (`datetime.now(UTC)`); `Decimal` for money, never `float`.
+- Utilize Generators whenever possible instead of loading a list in memory.
 
 ## 4. Interfaces
 - Structural typing via `Protocol` for dependencies (mockable in tests); composition over inheritance.

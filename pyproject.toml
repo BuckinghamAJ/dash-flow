@@ -1,7 +1,7 @@
 [project]
 name = "dash-interaction-json"
 version = "0.1.0"
-description = "A simple multi-page Dash application"
+description = "Let an AI agent see a Dash app without a browser"
 readme = "README.md"
 authors = [
     { name = "Adam Buckingham", email = "AJBuckingham7@gmail.com" }
@@ -11,11 +11,22 @@ dependencies = [
     "dash>=4.5.2",
 ]
 
+[project.scripts]
+dij = "dash_interaction_json.cli:main"
+
 [dependency-groups]
 dev = [
+    "pytest>=8",
     "ruff>=0.17.6",
     "ty>=1.1.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dash_interaction_json"]
 
 [tool.ruff]
 line-length = 100
@@ -32,4 +43,4 @@ select = [
 ]
 
 [tool.ty.src]
-include = ["app.py", "pages"]
+include = ["src", "examples", "tests"]

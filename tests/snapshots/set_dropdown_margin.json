@@ -1,0 +1,87 @@
+{
+  "changed": {
+    "data-dropdown.value": {
+      "from": "growth",
+      "to": "margin"
+    }
+  },
+  "outputs": [
+    {
+      "output": "data-graph.figure",
+      "id": "data-graph",
+      "prop": "figure",
+      "changed": true,
+      "after": {
+        "data": [
+          {
+            "type": "scatter",
+            "mode": "lines+markers",
+            "name": "Widget Co",
+            "x": [
+              2019,
+              2020,
+              2021,
+              2022,
+              2023
+            ],
+            "y": [
+              20.0,
+              18.0,
+              19.0,
+              21.0,
+              23.0
+            ]
+          },
+          {
+            "type": "scatter",
+            "mode": "lines+markers",
+            "name": "Gadget Inc",
+            "x": [
+              2019,
+              2020,
+              2021,
+              2022,
+              2023
+            ],
+            "y": [
+              10.0,
+              9.0,
+              11.0,
+              12.0,
+              15.0
+            ]
+          },
+          {
+            "type": "scatter",
+            "mode": "lines+markers",
+            "name": "Sprocket Ltd",
+            "x": [
+              2019,
+              2020,
+              2021,
+              2022,
+              2023
+            ],
+            "y": [
+              35.0,
+              30.0,
+              22.0,
+              18.0,
+              15.0
+            ]
+          }
+        ],
+        "layout": {
+          "title": "Profit margin (%)",
+          "legend": {
+            "orientation": "h"
+          },
+          "yaxis": {
+            "ticksuffix": "%"
+          }
+        }
+      }
+    }
+  ],
+  "not_run": []
+}

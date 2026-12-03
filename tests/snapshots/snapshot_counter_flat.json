@@ -1,0 +1,22 @@
+[
+  {
+    "id": "counter-btn",
+    "type": "Button",
+    "role": "input",
+    "n_clicks": 0,
+    "callbacks": [
+      "counter-output.children"
+    ]
+  },
+  {
+    "id": "counter-output",
+    "type": "Div",
+    "role": "output",
+    "callbacks": [
+      "counter-output.children"
+    ],
+    "updated_props": [
+      "children"
+    ]
+  }
+]
