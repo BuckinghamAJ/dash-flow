@@ -42,11 +42,34 @@ STYLE_PROPS = frozenset({"style", "className", "class_name"})
 
 
 @dataclass(frozen=True, slots=True)
+class TriggerProp:
+    """One prop of a component that starts a callback, and what it updates."""
+
+    on: str
+    updates: tuple[str, ...] = ()
+
+    def to_json(self) -> JsonObj:
+        return {"on": self.on, "updates": list(self.updates)}
+
+
+@dataclass(frozen=True, slots=True)
+class UpdatedByProp:
+    """One prop of a component that a callback writes, and what causes it."""
+
+    prop: str
+    from_props: tuple[str, ...] = ()
+
+    def to_json(self) -> JsonObj:
+        return {"prop": self.prop, "from": list(self.from_props)}
+
+
+@dataclass(frozen=True, slots=True)
 class RoleInfo:
     """How the callback graph wires one component id."""
 
-    triggers: tuple[str, ...] = ()
-    updated_by: tuple[str, ...] = ()
+    triggers: tuple[TriggerProp, ...] = ()
+    updated_by: tuple[UpdatedByProp, ...] = ()
+    callbacks: tuple[str, ...] = ()
     updated_props: tuple[str, ...] = ()
     is_input: bool = False
     is_state: bool = False
@@ -71,8 +94,8 @@ class NodeView:
     id: str | WildcardId | None = None
     text: str | None = None
     props: JsonObj = field(default_factory=dict)
-    triggers: tuple[str, ...] = ()
-    updated_by: tuple[str, ...] = ()
+    triggers: tuple[TriggerProp, ...] = ()
+    updated_by: tuple[UpdatedByProp, ...] = ()
     children: ViewTree = None
 
     def to_json(self) -> JsonObj:
@@ -83,9 +106,9 @@ class NodeView:
             out["text"] = self.text
         out.update(self.props)
         if self.triggers:
-            out["triggers"] = list(self.triggers)
+            out["triggers"] = [edge.to_json() for edge in self.triggers]
         if self.updated_by:
-            out["updated_by"] = list(self.updated_by)
+            out["updated_by"] = [edge.to_json() for edge in self.updated_by]
         if self.children and not isinstance(self.children, str):
             out["children"] = _to_json_tree(self.children)
         return out
@@ -120,22 +143,48 @@ def _to_json_tree(tree: ViewTree) -> JsonValue:
     return tree
 
 
+@dataclass(slots=True)
+class _RoleBuilder:
+    """Mutable per-component accumulator used while building RoleInfo."""
+
+    triggers: dict[str, set[str]] = field(default_factory=dict)
+    updated_by: dict[str, set[str]] = field(default_factory=dict)
+    callbacks: set[str] = field(default_factory=set)
+    updated_props: set[str] = field(default_factory=set)
+    inputs: set[str] = field(default_factory=set)
+    states: set[str] = field(default_factory=set)
+    outputs: set[str] = field(default_factory=set)
+
+    def trigger_on(self, prop: str) -> set[str]:
+        return self.triggers.setdefault(prop, set())
+
+    def updated_from(self, prop: str) -> set[str]:
+        return self.updated_by.setdefault(prop, set())
+
+    def to_info(self) -> RoleInfo:
+        return RoleInfo(
+            triggers=tuple(
+                TriggerProp(on=prop, updates=tuple(sorted(targets)))
+                for prop, targets in sorted(self.triggers.items())
+            ),
+            updated_by=tuple(
+                UpdatedByProp(prop=prop, from_props=tuple(sorted(sources)))
+                for prop, sources in sorted(self.updated_by.items())
+            ),
+            callbacks=tuple(sorted(self.callbacks)),
+            updated_props=tuple(sorted(self.updated_props)),
+            is_input=bool(self.inputs),
+            is_state=bool(self.states),
+            is_output=bool(self.outputs),
+        )
+
+
 def roles(deps: list[CallbackSpec]) -> dict[str, RoleInfo]:
     """Map component id -> how callbacks read and write it."""
-    builders: dict[str, dict[str, set[str] | set[str]]] = {}
+    builders: dict[str, _RoleBuilder] = {}
 
-    def builder(id_: str) -> dict[str, set[str]]:
-        return builders.setdefault(
-            id_,
-            {
-                "triggers": set(),
-                "updated_by": set(),
-                "updated_props": set(),
-                "inputs": set(),
-                "states": set(),
-                "outputs": set(),
-            },
-        )
+    def builder(id_: str) -> _RoleBuilder:
+        return builders.setdefault(id_, _RoleBuilder())
 
     for dep in deps:
         reads = chain(
@@ -145,25 +194,19 @@ def roles(deps: list[CallbackSpec]) -> dict[str, RoleInfo]:
         for ref, role in reads:
             if isinstance(ref.id, str):
                 info = builder(ref.id)
-                info["triggers"].add(dep.output)
-                info[role].add(ref.prop)
+                info.trigger_on(ref.prop).update(out.key for out in dep.outputs)
+                info.callbacks.add(dep.output)
+                (info.inputs if role == "inputs" else info.states).add(ref.prop)
         for out in dep.outputs:
             info = builder(out.id)
-            info["updated_by"].add(dep.output)
-            info["updated_props"].add(out.prop)
-            info["outputs"].add(out.prop)
+            info.updated_from(out.prop).update(
+                ref.key for ref in chain(dep.inputs, dep.state) if isinstance(ref.id, str)
+            )
+            info.callbacks.add(dep.output)
+            info.updated_props.add(out.prop)
+            info.outputs.add(out.prop)
 
-    return {
-        id_: RoleInfo(
-            triggers=tuple(sorted(info["triggers"])),
-            updated_by=tuple(sorted(info["updated_by"])),
-            updated_props=tuple(sorted(info["updated_props"])),
-            is_input=bool(info["inputs"]),
-            is_state=bool(info["states"]),
-            is_output=bool(info["outputs"]),
-        )
-        for id_, info in builders.items()
-    }
+    return {id_: info.to_info() for id_, info in builders.items()}
 
 
 def snapshot(
@@ -254,7 +297,7 @@ def _flat_rows(tree: Children, role_map: dict[str, RoleInfo], frontend: bool) ->
             type=node.type,
             role=info.role if info else "static",
             props=_kept_props(node, frontend),
-            callbacks=(tuple(sorted(set(info.triggers) | set(info.updated_by))) if info else ()),
+            callbacks=info.callbacks if info else (),
             updated_props=info.updated_props if info else (),
         )
 
@@ -292,9 +335,9 @@ def _fill(tree: Children, wanted: dict[str, frozenset[str]]) -> Children:
 def component_props(session: AppSession) -> dict[str, JsonObj]:
     """id -> props for every component on every page (first page wins)."""
     props_by_id: dict[str, JsonObj] = {}
-    for page in session.pages():
+    for path in session.all_page_paths():
         try:
-            tree = session.page_layout(page.path)
+            tree = session.page_layout(path)
         except RuntimeError:
             continue
         for node in iter_nodes(tree):

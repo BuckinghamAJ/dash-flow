@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import chain
-from typing import NewType, Protocol, cast
+from typing import NewType, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -88,6 +88,10 @@ class OutputRef(BaseModel):
 
     id: str
     prop: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.id}.{self.prop}"
 
     def to_wire(self) -> JsonObj:
         """Shape Dash's callback endpoint expects for one output."""
@@ -189,17 +193,6 @@ class PageInfo:
     path: str
     module: str
     title: str | None
-
-
-class HttpResponse(Protocol):
-    """The part of Flask's test-client response we rely on."""
-
-    @property
-    def status_code(self) -> int: ...
-
-    def get_json(self) -> JsonValue: ...
-
-    def get_data(self, as_text: bool = False) -> str: ...
 
 
 def parse_output(output: str) -> list[OutputRef]:

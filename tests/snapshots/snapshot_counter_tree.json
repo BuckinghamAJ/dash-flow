@@ -15,7 +15,12 @@
       "text": "Add 1",
       "n_clicks": 0,
       "triggers": [
-        "counter-output.children"
+        {
+          "on": "n_clicks",
+          "updates": [
+            "counter-output.children"
+          ]
+        }
       ]
     },
     {
@@ -23,7 +28,12 @@
       "id": "counter-output",
       "text": "Clicks: 0",
       "updated_by": [
-        "counter-output.children"
+        {
+          "prop": "children",
+          "from": [
+            "counter-btn.n_clicks"
+          ]
+        }
       ]
     }
   ]

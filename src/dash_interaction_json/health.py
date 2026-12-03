@@ -72,6 +72,8 @@ def _load_pages(session: AppSession) -> PageLayouts:
 
 
 def _check_layout(session: AppSession) -> Check:
+    if session.app is None:
+        return Check(CheckStatus.WARN, "cannot check the app module over HTTP")
     has_layout = session.app.layout is not None
     status = CheckStatus.OK if has_layout else CheckStatus.FAIL
     return Check(status, "app imports and has a layout")

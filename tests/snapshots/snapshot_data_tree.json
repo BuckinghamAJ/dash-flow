@@ -19,14 +19,24 @@
       "value": "growth",
       "clearable": false,
       "triggers": [
-        "data-graph.figure"
+        {
+          "on": "value",
+          "updates": [
+            "data-graph.figure"
+          ]
+        }
       ]
     },
     {
       "type": "Graph",
       "id": "data-graph",
       "updated_by": [
-        "data-graph.figure"
+        {
+          "prop": "figure",
+          "from": [
+            "data-dropdown.value"
+          ]
+        }
       ]
     }
   ]

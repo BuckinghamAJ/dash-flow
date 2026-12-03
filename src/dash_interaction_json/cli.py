@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from enum import StrEnum
 from typing import Protocol
@@ -28,6 +29,7 @@ class Command(StrEnum):
 
 class _Args(Protocol):
     app: str | None
+    url: str | None
     command: Command
 
 
@@ -47,10 +49,17 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="MODULE:VAR",
         help="app to load, e.g. examples.app:app (default: ./app.py, variable 'app')",
     )
-    # Same flag accepted after the subcommand; SUPPRESS keeps the main
-    # parser's value when the subcommand form is not used.
+    parser.add_argument(
+        "--url",
+        default=None,
+        metavar="URL",
+        help="attach to a running Dash server, e.g. http://localhost:8050 (or set DIJ_URL)",
+    )
+    # Same flags accepted after the subcommand; SUPPRESS keeps the main
+    # parser's values when the subcommand form is not used.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--app", default=argparse.SUPPRESS, metavar="MODULE:VAR")
+    common.add_argument("--url", default=argparse.SUPPRESS, metavar="URL")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser(Command.PAGES, help="list registered page paths", parents=[common])
@@ -111,7 +120,7 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _dispatch(args: argparse.Namespace) -> int:
     try:
-        app_session = load.session(args.app)
+        app_session = _open_session(args)
         result = _run(app_session, args)
     except Exception as error:  # noqa: BLE001 - CLI boundary, report and exit
         print(f"error: {error}", file=sys.stderr)
@@ -121,6 +130,16 @@ def _dispatch(args: argparse.Namespace) -> int:
         return result
     _print(result)
     return 0
+
+
+def _open_session(args: argparse.Namespace) -> load.AppSession:
+    """Load in-process from --app, or attach to a running server via --url."""
+    url = getattr(args, "url", None) or os.environ.get("DIJ_URL")
+    if url:
+        if getattr(args, "app", None):
+            raise RuntimeError("pass either --app or --url, not both")
+        return load.attach(url)
+    return load.session(getattr(args, "app", None))
 
 
 def _run(app_session: load.AppSession, args: argparse.Namespace) -> JsonValue | int:

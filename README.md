@@ -35,6 +35,24 @@ In this repo the example app lives in `examples/`, so commands look like:
 uv run dij snapshot --path /data --app examples.app:app
 ```
 
+**Attach mode** — instead of importing the app, point `--url` (or `DIJ_URL`) at a
+Dash server that is already running and `dij` talks to it over HTTP. Useful when
+the app is slow to import, or when an agent is driving a server someone else
+started:
+
+```sh
+python app.py &                          # a normal, running Dash server
+dij snapshot --path /counter --url http://localhost:8050
+export DIJ_URL=http://localhost:8050     # then omit the flag everywhere
+dij explore data-dropdown.value
+dij set data-dropdown.value=margin
+```
+
+Page paths are discovered by following `href` links in the layouts, so
+`snapshot`, `callbacks`, `invoke`, `set`, and `explore` work in attach mode.
+`pages` and `health` need the page registry, which a running server does not
+expose — use `--app` for those.
+
 ## What the output means
 
 **pages** — a JSON list of paths: `["/", "/counter", "/data"]`.
@@ -43,8 +61,10 @@ uv run dij snapshot --path /data --app examples.app:app
 names, namespaces) is removed. Each component shows its `type`, its `id` if it has
 one, its simple props (`value`, `options`, …), and its wiring:
 
-- `triggers`: callbacks this component starts when changed
-- `updated_by`: callbacks that write to this component
+- `triggers`: props of this component that start callbacks, and what they
+  update (`{"on": "n_clicks", "updates": ["counter-output.children"]}`)
+- `updated_by`: props of this component that callbacks write, and what causes
+  them (`{"prop": "children", "from": ["counter-btn.n_clicks"]}`)
 
 **snapshot (flat)** — the same information as one entry per component, with a
 `role` (`input`, `output`, `state`, or `static`) and `updated_props` for outputs.

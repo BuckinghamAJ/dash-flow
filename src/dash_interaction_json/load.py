@@ -1,7 +1,9 @@
-"""Open a Dash app in-process and talk to it through Dash's own JSON endpoints.
+"""Talk to a Dash app through Dash's own JSON endpoints, two ways.
 
-No browser, no server: the app's Flask instance is driven with a test client,
-so every operation is a plain function call that returns typed models.
+In-process: the app's Flask instance is driven with a test client, so every
+operation is a plain function call. Attached: the same three endpoints are
+called over HTTP on a running server. Both speak the same small protocol, so
+everything above `AppSession` works either way.
 """
 
 from __future__ import annotations
@@ -10,10 +12,15 @@ import importlib
 import importlib.util
 import json
 import sys
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, cast
 
 import dash
+from flask.testing import FlaskClient
+from werkzeug.test import TestResponse
 
 from .models import (
     CallbackBody,
@@ -21,21 +28,89 @@ from .models import (
     CallbackSpec,
     Children,
     ComponentNode,
-    HttpResponse,
+    JsonObj,
     JsonValue,
     PageInfo,
     PropRef,
+    iter_nodes,
     parse_tree,
 )
 
 
-def _check(resp: HttpResponse, what: str) -> HttpResponse:
+@dataclass(frozen=True, slots=True)
+class HttpResult:
+    """One response from the app, however it was reached."""
+
+    status_code: int
+    data: bytes
+
+    def get_json(self) -> JsonValue:
+        return cast("JsonValue", json.loads(self.data))
+
+
+class Transport(Protocol):
+    """How an AppSession reaches the app: Flask test client or real HTTP."""
+
+    def get(self, path: str) -> HttpResult: ...
+
+    def post(self, path: str, body: JsonObj) -> HttpResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _TestTransport:
+    """In-process: the app's own Flask test client."""
+
+    client: FlaskClient
+
+    def get(self, path: str) -> HttpResult:
+        return _to_result(self.client.get(path))
+
+    def post(self, path: str, body: JsonObj) -> HttpResult:
+        return _to_result(self.client.post(path, json=body))
+
+
+def _to_result(response: TestResponse) -> HttpResult:
+    return HttpResult(response.status_code, bytes(response.get_data()))
+
+
+@dataclass(frozen=True, slots=True)
+class _HttpTransport:
+    """Attached: real HTTP to a running Dash server."""
+
+    base_url: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "base_url", self.base_url.rstrip("/"))
+
+    def get(self, path: str) -> HttpResult:
+        return self._request(path)
+
+    def post(self, path: str, body: JsonObj) -> HttpResult:
+        return self._request(path, method="POST", data=json.dumps(body).encode())
+
+    def _request(
+        self, path: str, method: str = "GET", data: bytes | None = None
+    ) -> HttpResult:
+        headers = {"Content-Type": "application/json"} if data else {}
+        request = urllib.request.Request(
+            self.base_url + path, data=data, headers=headers, method=method
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return HttpResult(response.status, response.read())
+        except urllib.error.HTTPError as error:
+            return HttpResult(error.code, error.read())
+        except urllib.error.URLError as error:
+            raise RuntimeError(f"cannot reach {self.base_url}: {error.reason}") from error
+
+
+def _check(resp: HttpResult, what: str) -> HttpResult:
     if resp.status_code != 200:
         raise RuntimeError(f"{what} failed ({resp.status_code}): {_server_error(resp)}")
     return resp
 
 
-def _server_error(resp: HttpResponse) -> str:
+def _server_error(resp: HttpResult) -> str:
     """Best-effort human-readable message from a failed response."""
     try:
         data = resp.get_json()
@@ -46,27 +121,29 @@ def _server_error(resp: HttpResponse) -> str:
             if key in data:
                 return str(data[key])[:500]
         return json.dumps(data)[:500]
-    return (resp.get_data(as_text=True) or "")[:500]
+    return resp.data.decode(errors="replace")[:500]
 
 
 @dataclass
 class AppSession:
-    """A loaded Dash app plus everything needed to query it."""
+    """A Dash app plus everything needed to query it.
 
-    app: dash.Dash
+    `app` is the imported module only for in-process sessions; over HTTP some
+    things (the page registry) are not reachable.
+    """
 
-    def __post_init__(self) -> None:
-        self._client = self.app.server.test_client()
+    client: Transport
+    app: dash.Dash | None = None
 
     def dependencies(self) -> list[CallbackSpec]:
         """Every registered callback: output, inputs, state, flags."""
-        raw = _check(self._client.get("/_dash-dependencies"), "reading callbacks").get_json()
+        raw = _check(self.client.get("/_dash-dependencies"), "reading callbacks").get_json()
         return [CallbackSpec.model_validate(dep) for dep in _as_list(raw)]
 
     def raw_layout(self, path: str = "/") -> ComponentNode:
         """The layout the app serves. For multi-page apps this is only the shell."""
         raw = _check(
-            self._client.get(f"/_dash-layout?path={path}"), f"reading layout {path}"
+            self.client.get(f"/_dash-layout?path={path}"), f"reading layout {path}"
         ).get_json()
         tree = parse_tree(raw)
         if not isinstance(tree, ComponentNode):
@@ -75,7 +152,7 @@ class AppSession:
 
     def call_callback(self, body: CallbackBody) -> CallbackResponse:
         """POST one callback to /_dash-update-component."""
-        resp = self._client.post("/_dash-update-component", json=body.to_wire())
+        resp = self.client.post("/_dash-update-component", body.to_wire())
         if resp.status_code != 200:
             detail = _server_error(resp)
             raise RuntimeError(f"callback {body.output} failed ({resp.status_code}): {detail}")
@@ -86,6 +163,11 @@ class AppSession:
 
     def pages(self) -> list[PageInfo]:
         """Registered pages (dash.page_registry), sorted by path."""
+        if self.app is None:
+            raise RuntimeError(
+                "page listing needs the app imported in-process (--app); "
+                "a running server does not expose its page registry"
+            )
         infos = [
             PageInfo(
                 path=page["path"],
@@ -115,6 +197,34 @@ class AppSession:
             names = ", ".join(dep.output for dep in matches)
             raise RuntimeError(f"output {output!r} is ambiguous: {names}")
         return matches[0]
+
+    def all_page_paths(self) -> list[str]:
+        """Every page path we can reach.
+
+        In-process this is the page registry. Over HTTP the registry is not
+        reachable, so paths are discovered from `href` links in the layouts.
+        """
+        if self.app is not None:
+            return [page.path for page in self.pages()]
+        seen: set[str] = set()
+        queue = ["/"]
+        found: list[str] = []
+        while queue:
+            path = queue.pop(0)
+            try:
+                tree = self.page_layout(path)
+            except RuntimeError:
+                continue
+            found.append(path)
+            for node in iter_nodes(tree):
+                href = node.props.get("href")
+                if not isinstance(href, str) or not href.startswith("/"):
+                    continue
+                target = href.split("?")[0]
+                if target not in seen:
+                    seen.add(target)
+                    queue.append(target)
+        return sorted(found)
 
     def page_layout(self, path: str = "/") -> Children:
         """The layout of one page, resolved by navigating (running the pages
@@ -201,5 +311,11 @@ def _import_file(path: Path):
 
 
 def session(spec: str | None = None) -> AppSession:
-    """Load the app spec and return a ready AppSession."""
-    return AppSession(load_app(spec))
+    """Load the app spec and return a ready AppSession (in-process)."""
+    app = load_app(spec)
+    return AppSession(client=_TestTransport(app.server.test_client()), app=app)
+
+
+def attach(url: str) -> AppSession:
+    """Connect to a running Dash server over HTTP."""
+    return AppSession(client=_HttpTransport(url))
