@@ -1,253 +1,316 @@
 """Clean up the component tree and mark which components are inputs/outputs.
 
-The raw layout JSON is noisy: styles, class names, deep nesting, namespaces.
-This module turns it into small dicts an agent can read at a glance, and
-cross-references the callback graph so every component knows what it is wired to.
+The raw layout is noisy (styles, class names, deep nesting). This module turns
+it into small frozen views an agent can read at a glance, cross-referenced
+with the callback graph so every component knows what it is wired to.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import cast
 
-from .load import AppSession, parse_output
+from .load import AppSession
+from .models import (
+    CallbackSpec,
+    Children,
+    ComponentNode,
+    JsonObj,
+    JsonValue,
+    WildcardId,
+    iter_nodes,
+)
+
+type ViewTree = NodeView | str | int | float | bool | None | list[ViewTree] | JsonObj
 
 # Props that never help an agent understand the app.
-SKIP_PROPS = {
-    "style",
-    "className",
-    "class_name",
-    "n_clicks_timestamp",
-    "disable_n_clicks",
-    "key",
-    "loading_state",
-    "persistence",
-    "persistence_type",
-    "persisted_props",
-}
+SKIP_PROPS = frozenset(
+    {
+        "n_clicks_timestamp",
+        "disable_n_clicks",
+        "key",
+        "loading_state",
+        "persistence",
+        "persistence_type",
+        "persisted_props",
+    }
+)
+# Style props are hidden unless someone asks for frontend work.
+STYLE_PROPS = frozenset({"style", "className", "class_name"})
 
 
-def _roles(deps: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Map component id -> {"role", "triggers", "updated_by", "updated_props"}."""
-    roles: dict[str, dict[str, Any]] = {}
+@dataclass(frozen=True, slots=True)
+class RoleInfo:
+    """How the callback graph wires one component id."""
 
-    def touch(id_: str, **kw: Any) -> None:
-        info = roles.setdefault(
-            id_, {"role": set(), "triggers": [], "updated_by": [], "updated_props": []}
+    triggers: tuple[str, ...] = ()
+    updated_by: tuple[str, ...] = ()
+    updated_props: tuple[str, ...] = ()
+    is_input: bool = False
+    is_state: bool = False
+    is_output: bool = False
+
+    @property
+    def role(self) -> str:
+        if self.is_output:
+            return "output" if not (self.is_input or self.is_state) else "input,output"
+        if self.is_input:
+            return "input"
+        if self.is_state:
+            return "state"
+        return "static"
+
+
+@dataclass(frozen=True, slots=True)
+class NodeView:
+    """One simplified component in a tree snapshot."""
+
+    type: str
+    id: str | WildcardId | None = None
+    text: str | None = None
+    props: JsonObj = field(default_factory=dict)
+    triggers: tuple[str, ...] = ()
+    updated_by: tuple[str, ...] = ()
+    children: ViewTree = None
+
+    def to_json(self) -> JsonObj:
+        out: JsonObj = {"type": self.type}
+        if self.id is not None:
+            out["id"] = self.id
+        if self.text is not None:
+            out["text"] = self.text
+        out.update(self.props)
+        if self.triggers:
+            out["triggers"] = list(self.triggers)
+        if self.updated_by:
+            out["updated_by"] = list(self.updated_by)
+        if self.children and not isinstance(self.children, str):
+            out["children"] = _to_json_tree(self.children)
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class RowView:
+    """One simplified component in a flat snapshot."""
+
+    id: str
+    type: str
+    role: str
+    props: JsonObj = field(default_factory=dict)
+    callbacks: tuple[str, ...] = ()
+    updated_props: tuple[str, ...] = ()
+
+    def to_json(self) -> JsonObj:
+        out: JsonObj = {"id": self.id, "type": self.type, "role": self.role}
+        out.update(self.props)
+        if self.callbacks:
+            out["callbacks"] = list(self.callbacks)
+        if self.updated_props:
+            out["updated_props"] = list(self.updated_props)
+        return out
+
+
+def _to_json_tree(tree: ViewTree) -> JsonValue:
+    if isinstance(tree, NodeView):
+        return tree.to_json()
+    if isinstance(tree, list):
+        return [_to_json_tree(child) for child in tree]
+    return tree
+
+
+def roles(deps: list[CallbackSpec]) -> dict[str, RoleInfo]:
+    """Map component id -> how callbacks read and write it."""
+    builders: dict[str, dict[str, set[str] | set[str]]] = {}
+
+    def builder(id_: str) -> dict[str, set[str]]:
+        return builders.setdefault(
+            id_,
+            {
+                "triggers": set(),
+                "updated_by": set(),
+                "updated_props": set(),
+                "inputs": set(),
+                "states": set(),
+                "outputs": set(),
+            },
         )
-        info["role"].update(kw.pop("role", set()))
-        for key, values in kw.items():
-            for v in values:
-                if v not in info[key]:
-                    info[key].append(v)
 
     for dep in deps:
-        out_id = dep["output"]
-        for item in _flatten(dep["inputs"]):
-            touch(item["id"], role={"input"}, triggers=[out_id])
-        for item in _flatten(dep["state"]):
-            touch(item["id"], role={"state"}, triggers=[out_id])
-        for out in parse_output(out_id):
-            touch(
-                out["id"],
-                role={"output"},
-                updated_by=[out_id],
-                updated_props=[out["property"]],
-            )
-    return roles
+        for ref in dep.inputs:
+            if isinstance(ref.id, str):
+                info = builder(ref.id)
+                info["triggers"].add(dep.output)
+                info["inputs"].add(ref.prop)
+        for ref in dep.state:
+            if isinstance(ref.id, str):
+                info = builder(ref.id)
+                info["triggers"].add(dep.output)
+                info["states"].add(ref.prop)
+        for out in dep.outputs:
+            info = builder(out.id)
+            info["updated_by"].add(dep.output)
+            info["updated_props"].add(out.prop)
+            info["outputs"].add(out.prop)
+
+    return {
+        id_: RoleInfo(
+            triggers=tuple(sorted(info["triggers"])),
+            updated_by=tuple(sorted(info["updated_by"])),
+            updated_props=tuple(sorted(info["updated_props"])),
+            is_input=bool(info["inputs"]),
+            is_state=bool(info["states"]),
+            is_output=bool(info["outputs"]),
+        )
+        for id_, info in builders.items()
+    }
 
 
-def _flatten(ids: Any) -> list[dict[str, Any]]:
-    """Inputs/states may be plain dicts or lists of dicts (pattern matching)."""
-    if not ids:
-        return []
-    out = []
-    for item in ids:
-        if isinstance(item, list):
-            out.extend(x for x in item if isinstance(x, dict))
-        elif isinstance(item, dict):
-            out.append(item)
-    return out
-
-
-def _keep(key: str, value: Any) -> bool:
-    if key in SKIP_PROPS or value is None:
-        return False
-    if isinstance(value, (str, int, float, bool)):
-        return True
-    if isinstance(value, list) and all(isinstance(v, (str, int, float, bool)) for v in value):
-        return True
-    return False
-
-
-def _simplify(value: Any) -> Any:
-    """Options like [{'label': ..., 'value': 'x'}] become ['x']."""
-    if isinstance(value, list) and value and isinstance(value[0], dict):
-        vals = [v.get("value", v.get("label")) for v in value if isinstance(v, dict)]
-        if all(v is not None for v in vals):
-            return vals
-    return value
-
-
-def _id(node: dict[str, Any]) -> Any:
-    return node.get("props", {}).get("id")
-
-
-def _is_component(node: Any) -> bool:
-    return isinstance(node, dict) and "type" in node and "namespace" in node
-
-
-def snapshot(layout: Any, deps: list[dict[str, Any]], fmt: str = "tree") -> Any:
+def snapshot(
+    tree: Children,
+    deps: list[CallbackSpec],
+    fmt: str = "tree",
+    *,
+    frontend: bool = False,
+) -> NodeView | list[RowView]:
     """Simplified page layout with input/output roles marked.
 
     fmt="tree": nested, mirrors the page. fmt="flat": one entry per
-    component that has an id.
+    component that has an id. frontend=True keeps style/class props.
     """
-    roles = _roles(deps)
-    return _tree(layout, roles) if fmt == "tree" else _flat(layout, roles)
+    role_map = roles(deps)
+    if fmt == "flat":
+        return list(_flat_rows(tree, role_map, frontend))
+    # A page layout is always one component, so the tree root is a node.
+    return cast(NodeView, _node_view(tree, role_map, frontend))
 
 
-# -- tree format ----------------------------------------------------------
+def _node_view(tree: Children, role_map: dict[str, RoleInfo], frontend: bool) -> ViewTree:
+    if isinstance(tree, ComponentNode):
+        return _view_from_node(tree, role_map, frontend)
+    if isinstance(tree, list):
+        return [_node_view(child, role_map, frontend) for child in tree]
+    return tree
 
 
-def _tree(node: Any, roles: dict[str, dict[str, Any]]) -> Any:
-    if isinstance(node, list):
-        return [_tree(n, roles) for n in node]
-    if not _is_component(node):
-        return node
+def _view_from_node(node: ComponentNode, role_map: dict[str, RoleInfo], frontend: bool) -> NodeView:
+    props = _kept_props(node, frontend)
+    info = role_map.get(node.id) if isinstance(node.id, str) else None
+    text = node.children if isinstance(node.children, str) else None
+    child_views = (
+        _node_view(node.children, role_map, frontend)
+        if not isinstance(node.children, str)
+        else None
+    )
 
-    props = node.get("props", {})
-    out: dict[str, Any] = {"type": node["type"]}
-    id_ = _id(node)
-    if id_ is not None:
-        out["id"] = id_
-    children = props.get("children")
-    if isinstance(children, str):
-        out["text"] = children
+    return NodeView(
+        type=node.type,
+        id=node.id,
+        text=text,
+        props=props,
+        triggers=info.triggers if info and (info.is_input or info.is_state) else (),
+        updated_by=info.updated_by if info and info.is_output else (),
+        children=child_views,
+    )
 
-    info = roles.get(id_) if isinstance(id_, str) else None
-    for key, value in props.items():
-        if key in ("children", "id"):
+
+def _kept_props(node: ComponentNode, frontend: bool) -> JsonObj:
+    skipped = SKIP_PROPS | (set() if frontend else STYLE_PROPS)
+    kept: JsonObj = {}
+    for key, value in node.props.items():
+        if key in skipped or value is None:
             continue
-        if _keep(key, value):
-            out[key] = _simplify(value)
-    if info:
-        if info["role"] & {"input", "state"}:
-            out["triggers"] = info["triggers"]
-        if "output" in info["role"]:
-            out["updated_by"] = info["updated_by"]
-
-    kids = _tree(children, roles)
-    if kids and not isinstance(children, str):
-        out["children"] = kids
-    return out
+        if _simplifiable(value):
+            kept[key] = _simplify(value)
+        elif frontend and key in STYLE_PROPS:
+            kept[key] = value
+    return kept
 
 
-# -- flat format ----------------------------------------------------------
+def _simplifiable(value: JsonValue) -> bool:
+    if isinstance(value, (str, int, float, bool)):
+        return True
+    return isinstance(value, list) and all(
+        isinstance(item, (str, int, float, bool)) for item in value
+    )
 
 
-def _flat(node: Any, roles: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    _flat_walk(node, roles, rows)
-    return rows
+def _simplify(value: JsonValue) -> JsonValue:
+    """Options like [{'label': ..., 'value': 'x'}] become ['x']."""
+    if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
+        values = [item.get("value", item.get("label")) for item in value if isinstance(item, dict)]
+        if all(item is not None for item in values):
+            return values
+    return value
 
 
-def _flat_walk(node: Any, roles: dict[str, dict[str, Any]], rows: list[dict[str, Any]]) -> None:
-    if isinstance(node, list):
-        for n in node:
-            _flat_walk(n, roles, rows)
-        return
-    if not _is_component(node):
-        return
-
-    id_ = _id(node)
-    if isinstance(id_, str):
-        props = node.get("props", {})
-        row: dict[str, Any] = {"id": id_, "type": node["type"]}
-        info = roles.get(id_)
-        row["role"] = _role_name(info)
-        for key, value in props.items():
-            if key in ("children", "id") or not _keep(key, value):
-                continue
-            row[key] = _simplify(value)
-        if info:
-            row["callbacks"] = info["triggers"] + info["updated_by"]
-            if "output" in info["role"]:
-                row["updated_props"] = info["updated_props"]
-        rows.append(row)
-
-    _flat_walk(node.get("props", {}).get("children"), roles, rows)
+def _flat_rows(tree: Children, role_map: dict[str, RoleInfo], frontend: bool) -> Iterator[RowView]:
+    for node in iter_nodes(tree):
+        if not isinstance(node.id, str):
+            continue
+        info = role_map.get(node.id)
+        yield RowView(
+            id=node.id,
+            type=node.type,
+            role=info.role if info else "static",
+            props=_kept_props(node, frontend),
+            callbacks=(tuple(sorted(set(info.triggers) | set(info.updated_by))) if info else ()),
+            updated_props=info.updated_props if info else (),
+        )
 
 
-def _role_name(info: dict[str, Any] | None) -> str:
-    if not info:
-        return "static"
-    if "output" in info["role"]:
-        return "output" if len(info["role"]) == 1 else "input,output"
-    if "input" in info["role"]:
-        return "input"
-    return "state"
+def fill_defaults(tree: Children, deps: list[CallbackSpec]) -> Children:
+    """Make sure every prop a callback reads has a visible starting value.
+
+    `n_clicks`-style props start at 0; anything else not set in the layout is
+    reported by `dij health` instead of being shown.
+    """
+    wanted = _props_read_by_callbacks(deps)
+    return _fill(tree, wanted)
 
 
-# -- filling in starting values -------------------------------------------
+def _props_read_by_callbacks(deps: list[CallbackSpec]) -> dict[str, frozenset[str]]:
+    wanted: dict[str, set[str]] = {}
+    for dep in deps:
+        for ref in dep.inputs + dep.state:
+            if isinstance(ref.id, str):
+                wanted.setdefault(ref.id, set()).add(ref.prop)
+    return {id_: frozenset(props) for id_, props in wanted.items()}
 
 
-def component_props(session: AppSession) -> dict[str, dict[str, Any]]:
+def _fill(tree: Children, wanted: dict[str, frozenset[str]]) -> Children:
+    if isinstance(tree, list):
+        return [_fill(child, wanted) for child in tree]
+    if not isinstance(tree, ComponentNode):
+        return tree
+    props = tree.props
+    if isinstance(tree.id, str) and tree.id in wanted:
+        missing = {prop: 0 for prop in wanted[tree.id] if prop not in props and prop == "n_clicks"}
+        props = {**props, **missing}
+    return tree.model_copy(update={"props": props, "children": _fill(tree.children, wanted)})
+
+
+def component_props(session: AppSession) -> dict[str, JsonObj]:
     """id -> props for every component on every page (first page wins)."""
-    props_by_id: dict[str, dict[str, Any]] = {}
+    props_by_id: dict[str, JsonObj] = {}
     for page in session.pages():
         try:
-            page_layout = session.page_layout(page["path"])
+            tree = session.page_layout(page.path)
         except RuntimeError:
             continue
-        _collect(page_layout, props_by_id)
+        for node in iter_nodes(tree):
+            if isinstance(node.id, str) and node.id not in props_by_id:
+                props_by_id[node.id] = node.props
     return props_by_id
 
 
-def _collect(node: Any, out: dict[str, dict[str, Any]]) -> None:
-    if isinstance(node, list):
-        for n in node:
-            _collect(n, out)
-        return
-    if not _is_component(node):
-        return
-    props = node.get("props", {})
-    id_ = props.get("id")
-    if isinstance(id_, str) and id_ not in out:
-        out[id_] = {k: v for k, v in props.items() if k != "children"}
-    _collect(props.get("children"), out)
-
-
-def fill_defaults(page_layout: Any, session: AppSession) -> Any:
-    """Make sure every prop a callback reads has a visible starting value.
-
-    `n_clicks`-style props start at 0; anything else not set in the layout
-    shows as null instead of silently missing.
-    """
-    deps = session.dependencies()
-    wanted: dict[str, set[str]] = {}
-    for dep in deps:
-        for item in _flatten(dep["inputs"] + dep["state"]):
-            id_ = item["id"]
-            if isinstance(id_, str):
-                wanted.setdefault(id_, set()).add(item["property"])
-
-    if not wanted:
-        return page_layout
-
-    def fill(node: Any) -> Any:
-        if isinstance(node, list):
-            return [fill(n) for n in node]
-        if not _is_component(node):
-            return node
-        props = node.setdefault("props", {})
-        id_ = props.get("id")
-        if isinstance(id_, str) and id_ in wanted:
-            for prop in wanted[id_]:
-                if prop not in props:
-                    props[prop] = 0 if prop == "n_clicks" else None
-        children = props.get("children")
-        if isinstance(children, list) or _is_component(children):
-            fill(children)
-        return node
-
-    return fill(page_layout)
+def options_for(id_: str, prop: str, props_by_id: dict[str, JsonObj]) -> list[JsonValue]:
+    """Allowed values for an input, from its options/values prop."""
+    props = props_by_id.get(id_, {})
+    raw = props.get("options", props.get("values")) if prop == "value" else props.get(prop)
+    if not isinstance(raw, list) or not raw:
+        raise RuntimeError(f"no options known for {id_}.{prop}")
+    values = _simplify(raw) if isinstance(raw, list) else raw
+    if not isinstance(values, list) or any(item is None for item in values):
+        raise RuntimeError(f"could not read options for {id_}.{prop}")
+    return values

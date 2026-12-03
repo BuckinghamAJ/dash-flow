@@ -17,6 +17,7 @@ uv add dash-interaction-json   # or: uv sync in this repo
 dij pages                                   # where can I go?
 dij snapshot --path /data                   # what is on this page? (tree format)
 dij snapshot --path /data --format flat     # one row per component
+dij snapshot --path /data --frontend        # include style/class props for frontend work
 dij callbacks                               # when I change X, what updates?
 dij invoke --output data-graph.figure --set data-dropdown.value=margin
 dij set data-dropdown.value=margin          # change it and show what changed
@@ -47,6 +48,11 @@ one, its simple props (`value`, `options`, …), and its wiring:
 
 **snapshot (flat)** — the same information as one entry per component, with a
 `role` (`input`, `output`, `state`, or `static`) and `updated_props` for outputs.
+
+Add `--frontend` when you are working on how the app looks: it keeps the
+`style` and `className` props that the default snapshot strips as noise.
+`n_clicks`-style props get their starting value (`0`) filled in so an agent
+never has to guess it.
 
 **callbacks** — one entry per callback: `output`, `inputs`, `state`, and
 `input_values` — the values each input can take, read from its `options` prop.

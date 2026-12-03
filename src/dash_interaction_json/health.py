@@ -7,154 +7,161 @@ CLI exits 1, so an agent can treat `dij health` as a gate.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from enum import StrEnum
 
-from . import layout as L
+from .layout import component_props
 from .load import AppSession
+from .models import CallbackSpec, Children, JsonObj, iter_nodes
 
-OK, WARN, FAIL = "ok", "warn", "fail"
+
+class CheckStatus(StrEnum):
+    OK = "ok"
+    WARN = "warn"
+    FAIL = "fail"
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class Check:
-    status: str
+    status: CheckStatus
     message: str
 
 
-def run_checks(session: AppSession) -> list[Check]:
-    checks: list[Check] = []
+@dataclass(frozen=True, slots=True)
+class PageLayouts:
+    """What each registered page did when `dij` tried to load it."""
 
-    # 1. the app has a layout
-    has_layout = session.app.layout is not None
-    checks.append(Check(OK if has_layout else FAIL, "app imports and has a layout"))
+    loaded: dict[str, Children]
+    failed: dict[str, str]
 
-    # 2. every registered page loads
-    pages = [p["path"] for p in session.pages()]
-    page_layouts: dict[str, Any] = {}
-    errors: list[str] = []
-    for path in pages:
-        try:
-            page_layouts[path] = session.page_layout(path)
-        except RuntimeError as e:
-            errors.append(f"{path}: {e}")
-    if not pages:
-        checks.append(Check(WARN, "no pages registered (single-page app)"))
-    elif errors:
-        checks.append(Check(FAIL, "pages that fail to load: " + "; ".join(errors)))
-    else:
-        checks.append(Check(OK, f"{len(pages)} pages load: {', '.join(pages)}"))
+    @property
+    def paths(self) -> list[str]:
+        return list(self.loaded) + list(self.failed)
 
+
+def run_checks(session: AppSession) -> tuple[Check, ...]:
+    pages = _load_pages(session)
     deps = session.dependencies()
-
-    # 3. every callback input/state/output id exists on a page
-    page_ids: set[str] = set()
-    for layout_ in list(page_layouts.values()) + ([session.raw_layout()] if not pages else []):
-        _collect_ids(layout_, page_ids)
-    missing = []
-    for dep in deps:
-        for item in _flatten(dep["inputs"] + dep["state"]):
-            if not isinstance(item["id"], str) or item["id"].startswith("_pages_"):
-                continue
-            if item["id"] not in page_ids:
-                missing.append(f"{item['id']} (input of {dep['output']})")
-        for out in L.parse_output(dep["output"]):
-            if out["id"] not in page_ids and not out["id"].startswith("_pages_"):
-                missing.append(f"{out['id']} (output of {dep['output']})")
-    if missing:
-        checks.append(
-            Check(
-                FAIL,
-                "callback references to components that do not exist: " + ", ".join(missing),
-            )
-        )
-    else:
-        checks.append(Check(OK, "every callback input/output id exists on a page"))
-
-    # 4. no duplicate ids within a page
-    dupes = []
-    for path, layout_ in page_layouts.items():
-        seen: set[str] = set()
-        dup: set[str] = set()
-        ids: set[str] = set()
-        _collect_ids(layout_, ids, seen, dup)
-        if dup:
-            dupes.append(f"{path}: {', '.join(sorted(dup))}")
-    if dupes:
-        checks.append(Check(FAIL, "duplicate component ids: " + "; ".join(dupes)))
-    else:
-        checks.append(Check(OK, "no duplicate ids on a page"))
-
-    # 5. inputs have a knowable starting value
-    props = L.component_props(session)
-    unclear = []
-    for dep in deps:
-        for item in _flatten(dep["inputs"]):
-            if (
-                not isinstance(item["id"], str)
-                or item["id"].startswith("_pages_")
-                or item["property"] == "n_clicks"
-            ):
-                continue
-            if item["property"] not in props.get(item["id"], {}):
-                unclear.append(f"{item['id']}.{item['property']}")
-    if unclear:
-        checks.append(
-            Check(
-                WARN,
-                "input props with no starting value in the layout: " + ", ".join(sorted(unclear)),
-            )
-        )
-    else:
-        checks.append(Check(OK, "every input has a knowable starting value"))
-
-    # 6. callbacks dij cannot run
-    clientside = [d["output"] for d in deps if d.get("clientside_function")]
-    if clientside:
-        checks.append(
-            Check(
-                WARN,
-                "clientside callbacks cannot be run by dij: " + ", ".join(clientside),
-            )
-        )
-    else:
-        checks.append(Check(OK, "no clientside callbacks"))
-
+    ids = _page_ids(session, pages)
+    props = component_props(session)
+    checks = (
+        _check_layout(session),
+        _check_pages(pages),
+        _check_references(deps, ids),
+        _check_duplicates(pages),
+        _check_input_values(deps, props),
+        _check_runnable(deps),
+    )
     return checks
 
 
-def has_failures(checks: list[Check]) -> bool:
-    return any(c.status == FAIL for c in checks)
+def has_failures(checks: tuple[Check, ...] | list[Check]) -> bool:
+    return any(check.status is CheckStatus.FAIL for check in checks)
 
 
-def _flatten(ids: Any) -> list[dict[str, Any]]:
-    if not ids:
-        return []
-    out = []
-    for item in ids:
-        if isinstance(item, list):
-            out.extend(x for x in item if isinstance(x, dict))
-        elif isinstance(item, dict):
-            out.append(item)
-    return out
+def _load_pages(session: AppSession) -> PageLayouts:
+    """Try to load every registered page, keeping failures as data."""
+    loaded: dict[str, Children] = {}
+    failed: dict[str, str] = {}
+    for page in session.pages():
+        try:
+            loaded[page.path] = session.page_layout(page.path)
+        except RuntimeError as error:
+            failed[page.path] = str(error)
+    return PageLayouts(loaded=loaded, failed=failed)
 
 
-def _collect_ids(
-    node: Any,
-    out: set[str],
-    seen: set[str] | None = None,
-    dupes: set[str] | None = None,
-) -> None:
-    if isinstance(node, list):
-        for n in node:
-            _collect_ids(n, out, seen, dupes)
-        return
-    if not L._is_component(node):
-        return
-    id_ = node.get("props", {}).get("id")
-    if isinstance(id_, str):
-        out.add(id_)
-        if seen is not None:
-            if id_ in seen and dupes is not None:
-                dupes.add(id_)
-            seen.add(id_)
-    _collect_ids(node.get("props", {}).get("children"), out, seen, dupes)
+def _check_layout(session: AppSession) -> Check:
+    has_layout = session.app.layout is not None
+    status = CheckStatus.OK if has_layout else CheckStatus.FAIL
+    return Check(status, "app imports and has a layout")
+
+
+def _check_pages(pages: PageLayouts) -> Check:
+    if not pages.paths:
+        return Check(CheckStatus.WARN, "no pages registered (single-page app)")
+    if pages.failed:
+        detail = "; ".join(f"{path}: {error}" for path, error in pages.failed.items())
+        return Check(CheckStatus.FAIL, f"pages that fail to load: {detail}")
+    return Check(CheckStatus.OK, f"{len(pages.loaded)} pages load: {', '.join(pages.loaded)}")
+
+
+def _page_ids(session: AppSession, pages: PageLayouts) -> frozenset[str]:
+    """Every component id any page shows (or the shell, for single-page apps)."""
+    trees = pages.loaded.values() if pages.loaded else [session.raw_layout()]
+    return frozenset(
+        node.id for tree in trees for node in iter_nodes(tree) if isinstance(node.id, str)
+    )
+
+
+def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
+    """Every id a callback reads or writes must exist on some page."""
+    missing = [
+        f"{ref.id} (input of {dep.output})"
+        for dep in deps
+        for ref in dep.inputs + dep.state
+        if _is_external(ref.id) and ref.id not in ids
+    ] + [
+        f"{out.id} (output of {dep.output})"
+        for dep in deps
+        for out in dep.outputs
+        if _is_external(out.id) and out.id not in ids
+    ]
+    if missing:
+        return Check(
+            CheckStatus.FAIL,
+            "callback references to components that do not exist: " + ", ".join(missing),
+        )
+    return Check(CheckStatus.OK, "every callback input/output id exists on a page")
+
+
+def _is_external(id_: object) -> bool:
+    """Dash's internal `_pages_*` ids live outside any page layout."""
+    return isinstance(id_, str) and not id_.startswith("_pages_")
+
+
+def _check_duplicates(pages: PageLayouts) -> Check:
+    dupes = [
+        f"{path}: {', '.join(sorted(_duplicate_ids(tree)))}"
+        for path, tree in pages.loaded.items()
+        if _duplicate_ids(tree)
+    ]
+    if dupes:
+        return Check(CheckStatus.FAIL, "duplicate component ids: " + "; ".join(dupes))
+    return Check(CheckStatus.OK, "no duplicate ids on a page")
+
+
+def _duplicate_ids(tree: Children) -> frozenset[str]:
+    seen: set[str] = set()
+    dupes: set[str] = set()
+    for node in iter_nodes(tree):
+        if isinstance(node.id, str):
+            if node.id in seen:
+                dupes.add(node.id)
+            seen.add(node.id)
+    return frozenset(dupes)
+
+
+def _check_input_values(deps: list[CallbackSpec], props: dict[str, JsonObj]) -> Check:
+    """Inputs should have a knowable starting value in the layout."""
+    unclear = sorted(
+        f"{ref.id}.{ref.prop}"
+        for dep in deps
+        for ref in dep.inputs
+        if _is_external(ref.id) and ref.prop != "n_clicks" and ref.prop not in props.get(ref.id, {})
+    )
+    if unclear:
+        return Check(
+            CheckStatus.WARN,
+            "input props with no starting value in the layout: " + ", ".join(unclear),
+        )
+    return Check(CheckStatus.OK, "every input has a knowable starting value")
+
+
+def _check_runnable(deps: list[CallbackSpec]) -> Check:
+    clientside = [dep.output for dep in deps if dep.clientside]
+    if clientside:
+        return Check(
+            CheckStatus.WARN,
+            "clientside callbacks cannot be run by dij: " + ", ".join(clientside),
+        )
+    return Check(CheckStatus.OK, "no clientside callbacks")

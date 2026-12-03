@@ -1,7 +1,7 @@
 """Open a Dash app in-process and talk to it through Dash's own JSON endpoints.
 
 No browser, no server: the app's Flask instance is driven with a test client,
-so every operation is a plain function call that returns JSON.
+so every operation is a plain function call that returns typed models.
 """
 
 from __future__ import annotations
@@ -12,15 +12,41 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import dash
 
+from .models import (
+    CallbackBody,
+    CallbackResponse,
+    CallbackSpec,
+    Children,
+    ComponentNode,
+    HttpResponse,
+    InputRef,
+    JsonValue,
+    PageInfo,
+    parse_tree,
+)
 
-def _check(resp: Any, what: str) -> Any:
+
+def _check(resp: HttpResponse, what: str) -> HttpResponse:
     if resp.status_code != 200:
         raise RuntimeError(f"{what} failed ({resp.status_code}): {_server_error(resp)}")
     return resp
+
+
+def _server_error(resp: HttpResponse) -> str:
+    """Best-effort human-readable message from a failed response."""
+    try:
+        data = resp.get_json()
+    except Exception:  # noqa: BLE001 - any parse failure falls back to raw text
+        data = None
+    if isinstance(data, dict):
+        for key in ("message", "error", "detail"):
+            if key in data:
+                return str(data[key])[:500]
+        return json.dumps(data)[:500]
+    return (resp.get_data(as_text=True) or "")[:500]
 
 
 @dataclass
@@ -32,53 +58,45 @@ class AppSession:
     def __post_init__(self) -> None:
         self._client = self.app.server.test_client()
 
-    # -- raw transport -----------------------------------------------------
-
-    def dependencies(self) -> list[dict[str, Any]]:
+    def dependencies(self) -> list[CallbackSpec]:
         """Every registered callback: output, inputs, state, flags."""
-        return _check(self._client.get("/_dash-dependencies"), "reading callbacks").get_json()
+        raw = _check(self._client.get("/_dash-dependencies"), "reading callbacks").get_json()
+        return [CallbackSpec.model_validate(dep) for dep in _as_list(raw)]
 
-    def raw_layout(self, path: str = "/") -> Any:
+    def raw_layout(self, path: str = "/") -> ComponentNode:
         """The layout the app serves. For multi-page apps this is only the shell."""
-        return _check(
+        raw = _check(
             self._client.get(f"/_dash-layout?path={path}"), f"reading layout {path}"
         ).get_json()
+        tree = parse_tree(raw)
+        if not isinstance(tree, ComponentNode):
+            raise RuntimeError("layout is not a single component")
+        return tree
 
-    def call_callback(
-        self,
-        output: str,
-        inputs: list[dict[str, Any]],
-        state: list[dict[str, Any]],
-        changed: list[str],
-    ) -> Any:
-        """POST one callback to /_dash-update-component and return its response.
-
-        `inputs`/`state` are already-shaped component dicts including `value`.
-        Raises RuntimeError with the server's message on failure.
-        """
-        outputs = parse_output(output)
-        if len(outputs) == 1:
-            outputs = outputs[0]  # single-output callbacks expect a dict
-        body = {
-            "output": output,
-            "outputs": outputs,
-            "inputs": inputs,
-            "state": state,
-            "changedPropIds": changed,
-        }
-        resp = self._client.post("/_dash-update-component", json=body)
+    def call_callback(self, body: CallbackBody) -> CallbackResponse:
+        """POST one callback to /_dash-update-component."""
+        resp = self._client.post("/_dash-update-component", json=body.to_wire())
         if resp.status_code != 200:
             detail = _server_error(resp)
-            raise RuntimeError(f"callback {output} failed ({resp.status_code}): {detail}")
-        return resp.get_json()
+            raise RuntimeError(f"callback {body.output} failed ({resp.status_code}): {detail}")
+        payload = resp.get_json()
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"callback {body.output} returned no JSON object")
+        return CallbackResponse.model_validate(payload)
 
-    # -- derived queries ---------------------------------------------------
-
-    def pages(self) -> list[dict[str, Any]]:
+    def pages(self) -> list[PageInfo]:
         """Registered pages (dash.page_registry), sorted by path."""
-        return sorted(dash.page_registry.values(), key=lambda p: p["path"])
+        infos = [
+            PageInfo(
+                path=page["path"],
+                module=page["module"],
+                title=page.get("title"),
+            )
+            for page in dash.page_registry.values()
+        ]
+        return sorted(infos, key=lambda info: info.path)
 
-    def find_callback(self, output: str | None = None) -> dict[str, Any]:
+    def find_callback(self, output: str | None = None) -> CallbackSpec:
         """Find a callback by its output id. Substring match on the output string.
 
         With no argument, returns the internal multi-page navigation callback
@@ -87,18 +105,18 @@ class AppSession:
         deps = self.dependencies()
         if output is None:
             for dep in deps:
-                if "_pages_content" in dep["output"]:
+                if "_pages_content" in dep.output:
                     return dep
             raise RuntimeError("no pages callback: this is not a multi-page app")
-        matches = [d for d in deps if output in d["output"]]
+        matches = [dep for dep in deps if output in dep.output]
         if not matches:
             raise RuntimeError(f"no callback found for output {output!r}")
         if len(matches) > 1:
-            names = ", ".join(d["output"] for d in matches)
+            names = ", ".join(dep.output for dep in matches)
             raise RuntimeError(f"output {output!r} is ambiguous: {names}")
         return matches[0]
 
-    def page_layout(self, path: str = "/") -> Any:
+    def page_layout(self, path: str = "/") -> Children:
         """The layout of one page, resolved by navigating (running the pages
         callback with the pathname). Falls back to the raw layout for
         single-page apps."""
@@ -107,48 +125,26 @@ class AppSession:
         except RuntimeError:
             return self.raw_layout(path)
 
-        inputs = [
-            {"id": "_pages_location", "property": "pathname", "value": path},
-            {"id": "_pages_location", "property": "search", "value": ""},
-        ]
-        state: list[dict[str, Any]] = []
-        resp = self.call_callback(
-            nav["output"],
-            inputs=inputs,
-            state=state,
-            changed=["_pages_location.pathname"],
+        inputs = (
+            InputRef(id="_pages_location", prop="pathname", value=path),
+            InputRef(id="_pages_location", prop="search", value=""),
         )
-        return resp["response"]["_pages_content"]["children"]
+        body = CallbackBody(
+            output=nav.output,
+            inputs=inputs,
+            state=(),
+            changed_prop_ids=("_pages_location.pathname",),
+        )
+        response = self.call_callback(body)
+        page = response.outputs.get("_pages_content")
+        content = page.get("children") if isinstance(page, dict) else None
+        return parse_tree(content)
 
 
-def _server_error(resp: Any) -> str:
-    """Best-effort human-readable message from a failed callback response."""
-    try:
-        data = resp.get_json()
-        if isinstance(data, dict):
-            # Dash sends {"error": ...} or {"message": ...}; keep it short.
-            for key in ("message", "error", "detail"):
-                if key in data:
-                    return str(data[key])[:500]
-            return json.dumps(data)[:500]
-    except Exception:  # noqa: BLE001 - any parse failure falls back to raw text
-        pass
-    return (resp.get_data(as_text=True) or "")[:500]
-
-
-def parse_output(output: str) -> list[dict[str, str]]:
-    """`"..a.children..b.figure.."` -> [{"id": "a", "property": "children"}, ...]
-
-    Single outputs (`"a.children"`) become a one-element list.
-    """
-    # Splitting "..a.children...b.data.." on ".." leaves a stray leading dot
-    # on segments that follow the three-dot separator.
-    parts = [p for p in (x.lstrip(".") for x in output.split("..")) if p]
-    out = []
-    for part in parts:
-        id_, _, prop = part.rpartition(".")
-        out.append({"id": id_ or part, "property": prop or "children"})
-    return out
+def _as_list(raw: JsonValue) -> list[JsonValue]:
+    if not isinstance(raw, list):
+        raise RuntimeError("expected a JSON list")
+    return raw
 
 
 def load_app(spec: str | None = None) -> dash.Dash:
@@ -180,7 +176,6 @@ def load_app(spec: str | None = None) -> dash.Dash:
 
 def _import_spec(spec: str):
     """Import by module path or by file path (with or without .py)."""
-    name = spec.removesuffix(".py")
     candidate = Path(spec)
     if candidate.suffix == ".py" or candidate.is_file():
         return _import_file(candidate)
@@ -189,7 +184,7 @@ def _import_spec(spec: str):
     cwd = str(Path.cwd())
     if cwd not in sys.path:
         sys.path.insert(0, cwd)
-    return importlib.import_module(name)
+    return importlib.import_module(spec)
 
 
 def _import_file(path: Path):

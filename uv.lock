@@ -216,6 +216,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "dash" },
+    { name = "pydantic" },
 ]
 
 [package.dev-dependencies]
@@ -226,7 +227,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "dash", specifier = ">=4.5.2" }]
+requires-dist = [
+    { name = "dash", specifier = ">=4.5.2" },
+    { name = "pydantic", specifier = ">=2.14.4" },
+]
 
 [package.metadata.requires-dev]
 dev = [

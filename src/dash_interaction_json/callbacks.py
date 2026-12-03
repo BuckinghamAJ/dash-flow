@@ -7,65 +7,75 @@ input can take (from its `options`/`values` prop), and flags for anything
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
-from .layout import component_props
+from .layout import component_props, options_for
 from .load import AppSession
+from .models import CallbackSpec, InputRef, JsonObj
 
 
-def callback_map(session: AppSession) -> list[dict[str, Any]]:
+@dataclass(frozen=True, slots=True)
+class CallbackSummary:
+    """One callback as the agent sees it."""
+
+    output: str
+    inputs: tuple[InputRef, ...] = ()
+    state: tuple[InputRef, ...] = ()
+    input_values: JsonObj = field(default_factory=dict)
+    notes: tuple[str, ...] = ()
+    clientside: bool = False
+
+    def to_json(self) -> JsonObj:
+        out: JsonObj = {
+            "output": self.output,
+            "inputs": [_ref_json(ref) for ref in self.inputs],
+            "state": [_ref_json(ref) for ref in self.state],
+        }
+        if self.input_values:
+            out["input_values"] = self.input_values
+        if self.notes:
+            out["notes"] = list(self.notes)
+        out["clientside"] = self.clientside
+        return out
+
+
+def _ref_json(ref: InputRef) -> JsonObj:
+    return {"id": ref.id, "prop": ref.prop}
+
+
+def callback_map(session: AppSession) -> list[CallbackSummary]:
     deps = session.dependencies()
     props_by_id = component_props(session)
-
-    out = []
-    for dep in deps:
-        inputs = _flatten(dep["inputs"])
-        state = _flatten(dep["state"])
-        entry: dict[str, Any] = {
-            "output": dep["output"],
-            "inputs": [{"id": i["id"], "prop": i["property"]} for i in inputs],
-            "state": [{"id": i["id"], "prop": i["property"]} for i in state],
-        }
-        values = _input_values(inputs + state, props_by_id)
-        if values:
-            entry["input_values"] = values
-        clientside = dep.get("clientside_function") is not None
-        pattern = any(not isinstance(i["id"], str) for i in inputs + state)
-        if clientside or pattern:
-            entry["notes"] = [
-                *(["clientside: cannot be run by dij"] if clientside else []),
-                *(["pattern matching: cannot be run by dij"] if pattern else []),
-            ]
-        entry["clientside"] = clientside
-        out.append(entry)
-    return out
+    return [_summary(dep, props_by_id) for dep in deps]
 
 
-def _flatten(ids: Any) -> list[dict[str, Any]]:
-    if not ids:
-        return []
-    out = []
-    for item in ids:
-        if isinstance(item, list):
-            out.extend(x for x in item if isinstance(x, dict))
-        elif isinstance(item, dict):
-            out.append(item)
-    return out
+def _summary(dep: CallbackSpec, props_by_id: dict[str, JsonObj]) -> CallbackSummary:
+    values = _input_values(dep.inputs + dep.state, props_by_id)
+    notes = []
+    if dep.clientside:
+        notes.append("clientside: cannot be run by dij")
+    if dep.pattern_matching:
+        notes.append("pattern matching: cannot be run by dij")
+    return CallbackSummary(
+        output=dep.output,
+        inputs=tuple(dep.inputs),
+        state=tuple(dep.state),
+        input_values=values,
+        notes=tuple(notes),
+        clientside=dep.clientside,
+    )
 
 
-def _input_values(
-    items: list[dict[str, Any]], props_by_id: dict[str, dict[str, Any]]
-) -> dict[str, list[Any]]:
+def _input_values(refs: Sequence[InputRef], props_by_id: dict[str, JsonObj]) -> JsonObj:
     """{"id.prop": [allowed values]} from options/values props."""
-    values: dict[str, list[Any]] = {}
-    for item in items:
-        key = f"{item['id']}.{item['property']}"
-        props = props_by_id.get(item["id"], {})
-        options = props.get(item["property"])
-        if item["property"] == "value":
-            options = props.get("options", props.get("values"))
-        if isinstance(options, list) and options:
-            simple = [v.get("value", v.get("label")) if isinstance(v, dict) else v for v in options]
-            if all(v is not None for v in simple):
-                values[key] = simple
+    values: JsonObj = {}
+    for ref in refs:
+        if not isinstance(ref.id, str):
+            continue
+        try:
+            options = options_for(ref.id, ref.prop, props_by_id)
+        except RuntimeError:
+            continue
+        values[ref.key] = options
     return values

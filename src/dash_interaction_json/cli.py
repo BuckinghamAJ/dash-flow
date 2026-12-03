@@ -5,16 +5,38 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from typing import Any
+from enum import StrEnum
+from typing import Protocol
 
-from . import callbacks as cb_mod
-from . import invoke as inv_mod
-from . import layout as L
+from . import callbacks as callback_graph
+from . import invoke as invocations
+from . import layout as layout_views
 from . import load
 from .health import has_failures, run_checks
+from .models import JsonObj, JsonValue
+
+
+class Command(StrEnum):
+    PAGES = "pages"
+    SNAPSHOT = "snapshot"
+    CALLBACKS = "callbacks"
+    INVOKE = "invoke"
+    SET = "set"
+    EXPLORE = "explore"
+    HEALTH = "health"
+
+
+class _Args(Protocol):
+    app: str | None
+    command: Command
 
 
 def main(argv: list[str] | None = None) -> int:
+    args = _parse(argv)
+    return _dispatch(args)
+
+
+def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="dij",
         description="Inspect a Dash app headlessly: pages, UI, callbacks, health.",
@@ -31,9 +53,11 @@ def main(argv: list[str] | None = None) -> int:
     common.add_argument("--app", default=argparse.SUPPRESS, metavar="MODULE:VAR")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("pages", help="list registered page paths", parents=[common])
+    sub.add_parser(Command.PAGES, help="list registered page paths", parents=[common])
 
-    snap = sub.add_parser("snapshot", help="show the UI of one page as JSON", parents=[common])
+    snap = sub.add_parser(
+        Command.SNAPSHOT, help="show the UI of one page as JSON", parents=[common]
+    )
     snap.add_argument("--path", default="/", help="page path (default: /)")
     snap.add_argument(
         "--format",
@@ -41,12 +65,21 @@ def main(argv: list[str] | None = None) -> int:
         default="tree",
         help="tree: nested like the page; flat: one entry per component",
     )
-
-    sub.add_parser(
-        "callbacks", help="list all callbacks and what they are wired to", parents=[common]
+    snap.add_argument(
+        "--frontend",
+        action="store_true",
+        help="keep style/class props for frontend work",
     )
 
-    inv = sub.add_parser("invoke", help="run one callback and show its output", parents=[common])
+    sub.add_parser(
+        Command.CALLBACKS,
+        help="list all callbacks and what they are wired to",
+        parents=[common],
+    )
+
+    inv = sub.add_parser(
+        Command.INVOKE, help="run one callback and show its output", parents=[common]
+    )
     inv.add_argument("--output", required=True, help="callback output id (or part of it)")
     inv.add_argument(
         "--set",
@@ -57,66 +90,70 @@ def main(argv: list[str] | None = None) -> int:
         help="input value to use, e.g. --set data-dropdown.value=margin (repeatable)",
     )
 
-    st = sub.add_parser("set", help="change one input and show what changed", parents=[common])
+    st = sub.add_parser(
+        Command.SET, help="change one input and show what changed", parents=[common]
+    )
     st.add_argument("spec", metavar="ID.PROP=VALUE", help="e.g. data-dropdown.value=margin")
 
     ex = sub.add_parser(
-        "explore",
+        Command.EXPLORE,
         help="try every option of one input and collect the outputs",
         parents=[common],
     )
     ex.add_argument("spec", metavar="ID.PROP", help="e.g. data-dropdown.value")
 
-    sub.add_parser("health", help="check the app is put together correctly", parents=[common])
+    sub.add_parser(Command.HEALTH, help="check the app is put together correctly", parents=[common])
 
     args = parser.parse_args(argv)
+    args.command = Command(args.command)
+    return args
 
+
+def _dispatch(args: argparse.Namespace) -> int:
     try:
         app_session = load.session(args.app)
-    except Exception as e:  # noqa: BLE001 - CLI boundary, report and exit
-        print(f"error: {e}", file=sys.stderr)
+        result = _run(app_session, args)
+    except Exception as error:  # noqa: BLE001 - CLI boundary, report and exit
+        print(f"error: {error}", file=sys.stderr)
         return 1
 
-    try:
-        if args.command == "pages":
-            _print([p["path"] for p in app_session.pages()])
-            return 0
-        if args.command == "snapshot":
-            page = app_session.page_layout(args.path)
-            page = L.fill_defaults(page, app_session)
-            _print(L.snapshot(page, app_session.dependencies(), args.format))
-            return 0
-        if args.command == "callbacks":
-            _print(cb_mod.callback_map(app_session))
-            return 0
-        if args.command == "invoke":
-            _print(
-                inv_mod.invoke(
-                    app_session,
-                    args.output,
-                    inv_mod.parse_set_specs(args.set_specs),
-                )
+    if isinstance(result, int):
+        return result
+    _print(result)
+    return 0
+
+
+def _run(app_session: load.AppSession, args: argparse.Namespace) -> JsonValue | int:
+    match args.command:
+        case Command.PAGES:
+            return [page.path for page in app_session.pages()]
+        case Command.SNAPSHOT:
+            tree = layout_views.fill_defaults(
+                app_session.page_layout(args.path), app_session.dependencies()
             )
-            return 0
-        if args.command == "set":
-            _print(inv_mod.apply_set(app_session, args.spec))
-            return 0
-        if args.command == "explore":
-            _print(inv_mod.explore(app_session, args.spec))
-            return 0
-        if args.command == "health":
+            view = layout_views.snapshot(
+                tree, app_session.dependencies(), args.format, frontend=args.frontend
+            )
+            if isinstance(view, layout_views.NodeView):
+                return view.to_json()
+            return [row.to_json() for row in view]
+        case Command.CALLBACKS:
+            return [summary.to_json() for summary in callback_graph.callback_map(app_session)]
+        case Command.INVOKE:
+            settings = invocations.parse_set_specs(args.set_specs)
+            return invocations.invoke(app_session, args.output, settings).outputs
+        case Command.SET:
+            return invocations.apply_set(app_session, args.spec).to_json()
+        case Command.EXPLORE:
+            return [result.to_json() for result in invocations.explore(app_session, args.spec)]
+        case Command.HEALTH:
             checks = run_checks(app_session)
             for check in checks:
                 print(f"{check.status:<5} {check.message}")
             return 1 if has_failures(checks) else 0
-    except Exception as e:  # noqa: BLE001 - CLI boundary, report and exit
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-
-    return 0
 
 
-def _print(value: Any) -> None:
+def _print(value: JsonValue | JsonObj) -> None:
     print(json.dumps(value, indent=2))
 
 
