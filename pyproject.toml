@@ -42,7 +42,16 @@ select = [
     "UP",    # pyupgrade
     "B",     # flake8-bugbear
     "ANN401",  # disallow Any in type annotations
+    "C901",  # McCabe cyclomatic complexity
+    "PLR0913",  # too many function arguments
 ]
+
+[tool.ruff.lint.mccabe]
+# TNA: MUST ≤ 20, SHOULD ≤ 12
+max-complexity = 12
+
+[tool.ruff.lint.pylint]
+max-args = 5  # bundle more in a frozen dataclass
 
 [tool.ty.src]
 include = ["src", "examples", "tests"]

@@ -67,9 +67,7 @@ def _start(app_spec: str) -> int:
     return 0
 
 
-def _wait_for_ping(
-    app_spec: str, child: subprocess.Popen[bytes]
-) -> DaemonConnection | None:
+def _wait_for_ping(app_spec: str, child: subprocess.Popen[bytes]) -> DaemonConnection | None:
     """Poll until the child is serving; the state file appears only then."""
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:

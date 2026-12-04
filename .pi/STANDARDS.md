@@ -29,7 +29,8 @@
 - No hidden I/O in core logic — I/O at the edges; core functions take data in, return data out.
 
 ## 5. Smell rules
-- Functions ≤ ~60 lines; cyclomatic complexity ≤ 12 (TNA: MUST ≤ 20, SHOULD ≤ 12); ≤ 5 params (bundle in a frozen dataclass).
+- Functions are one cohesive **unit of work** at a single level of abstraction (~75 lines is a smell check, not a hard limit). Split when a function mixes distinct responsibilities, regardless of length; ≤ 5 params (bundle in a frozen dataclass).
+- cyclomatic complexity ≤ 12 (TNA: MUST ≤ 20, SHOULD ≤ 12); 
 - Early returns / guard clauses over nesting; no boolean flag params — split the function.
 - Absolute imports (TNA: SHOULD); no `import *`; f-strings only.
 - Logging via `logging` (structured), never `print` in libraries; `logger.exception` in except blocks.

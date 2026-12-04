@@ -74,9 +74,7 @@ def _handler_for(state: DaemonState) -> type[_Handler]:
 
 def _server_from_fd(fd: int, state: DaemonState) -> _ControlServer:
     """Adopt the listening socket `dij serve` bound in the parent process."""
-    server = _ControlServer(
-        ("127.0.0.1", 0), _handler_for(state), bind_and_activate=False
-    )
+    server = _ControlServer(("127.0.0.1", 0), _handler_for(state), bind_and_activate=False)
     server.socket.close()
     server.socket = socket.socket(fileno=fd)
     server.server_address = server.socket.getsockname()

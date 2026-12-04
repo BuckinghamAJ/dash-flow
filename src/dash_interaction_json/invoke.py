@@ -165,22 +165,31 @@ def explore(session: AppSession, spec: str) -> list[ExploreResult]:
         raise RuntimeError(f"no callback is triggered by {id_}.{prop}")
     runnable, blocked = runnable_callbacks(deps)
 
-    return [_explore_option(session, id_, prop, option, runnable, blocked) for option in options]
+    criteria = _ExploreCriteria(id_=id_, prop=prop, runnable=runnable, blocked=blocked)
+    return [_explore_option(session, criteria, option) for option in options]
+
+
+@dataclass(frozen=True)
+class _ExploreCriteria:
+    id_: str
+    prop: str
+    runnable: list[CallbackSpec]
+    blocked: tuple[str, ...]
 
 
 def _explore_option(
-    session: AppSession,
-    id_: str,
-    prop: str,
-    option: JsonValue,
-    runnable: list[CallbackSpec],
-    blocked: tuple[str, ...],
+    session: AppSession, criteria: _ExploreCriteria, option: JsonValue
 ) -> ExploreResult:
-    settings = (InputSetting(id=id_, prop=prop, value=option),)
+    settings = (InputSetting(id=criteria.id_, prop=criteria.prop, value=option),)
     outputs: JsonObj = {
-        dep.output: invoke(session, dep.output, settings).outputs for dep in runnable
+        dep.output: invoke(session, dep.output, settings).outputs for dep in criteria.runnable
     }
-    return ExploreResult(key=f"{id_}.{prop}", value=option, outputs=outputs, not_run=blocked)
+    return ExploreResult(
+        key=f"{criteria.id_}.{criteria.prop}",
+        value=option,
+        outputs=outputs,
+        not_run=criteria.blocked,
+    )
 
 
 def triggered_by(session: AppSession, id_: str, prop: str) -> list[CallbackSpec]:

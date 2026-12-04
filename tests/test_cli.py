@@ -33,14 +33,10 @@ def assert_golden(name: str, text: str) -> None:
         assert text == f.read(), f"output does not match {path}"
 
 
-
-
 def test_pages_lists_every_registered_path() -> None:
     code, out = run_dij("pages", "--app", APP)
     assert code == 0
     assert_golden("pages.json", out)
-
-
 
 
 @pytest.mark.parametrize(
@@ -66,14 +62,10 @@ def test_tree_is_the_default_format() -> None:
     assert default == explicit
 
 
-
-
 def test_callbacks_matches_golden() -> None:
     code, out = run_dij("callbacks", "--app", APP)
     assert code == 0
     assert_golden("callbacks.json", out)
-
-
 
 
 def test_invoke_with_explicit_value_matches_golden() -> None:
@@ -121,8 +113,6 @@ def test_invoke_clientside_fails_cleanly() -> None:
     assert code == 1
 
 
-
-
 def test_set_matches_golden() -> None:
     code, out = run_dij("set", "data-dropdown.value=margin", "--app", APP)
     assert code == 0
@@ -141,8 +131,6 @@ def test_set_without_triggered_callback_fails_cleanly() -> None:
     assert code == 1
 
 
-
-
 def test_explore_matches_golden() -> None:
     code, out = run_dij("explore", "data-dropdown.value", "--app", APP)
     assert code == 0
@@ -158,8 +146,6 @@ def test_explore_collects_every_option() -> None:
 def test_explore_without_options_fails_cleanly() -> None:
     code, _out = run_dij("explore", "counter-btn.n_clicks", "--app", APP)
     assert code == 1
-
-
 
 
 def test_missing_app_fails_cleanly(tmp_path, monkeypatch) -> None:

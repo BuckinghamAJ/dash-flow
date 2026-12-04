@@ -254,9 +254,7 @@ def _request_from_args(args: argparse.Namespace) -> Request:
                 set_specs=tuple(args.set_specs),
             )
         case Command.SET | Command.EXPLORE:
-            return daemon.Request(
-                command=daemon.Command(args.command.value), spec=args.spec
-            )
+            return daemon.Request(command=daemon.Command(args.command.value), spec=args.spec)
         case Command.SESSION:
             return daemon.Request(
                 command=daemon.Command.SESSION,

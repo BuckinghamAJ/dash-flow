@@ -86,9 +86,7 @@ class TestSessionState:
 
     def test_invoke_uses_remembered_values(self, daemon_up):
         run_dij("set", "counter-btn.n_clicks=2", "--app", APP)
-        out = json.loads(
-            run_dij("invoke", "--output", "counter-output.children", "--app", APP)[1]
-        )
+        out = json.loads(run_dij("invoke", "--output", "counter-output.children", "--app", APP)[1])
         assert out == {"counter-output": {"children": "Clicks: 2"}}
 
     def test_reset_returns_to_layout_values(self, daemon_up):

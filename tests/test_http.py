@@ -67,9 +67,7 @@ def test_url_env_var_is_honored(server_url: str, monkeypatch: pytest.MonkeyPatch
 
 
 def test_app_and_url_are_mutually_exclusive(server_url: str) -> None:
-    code, out = run_dij_with_errors(
-        "pages", "--app", "examples.app:app", "--url", server_url
-    )
+    code, out = run_dij_with_errors("pages", "--app", "examples.app:app", "--url", server_url)
     assert code == 1
     assert "either" in out
 

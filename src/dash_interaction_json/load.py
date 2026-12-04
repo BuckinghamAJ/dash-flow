@@ -88,9 +88,7 @@ class _HttpTransport:
     def post(self, path: str, body: JsonObj) -> HttpResult:
         return self._request(path, method="POST", data=json.dumps(body).encode())
 
-    def _request(
-        self, path: str, method: str = "GET", data: bytes | None = None
-    ) -> HttpResult:
+    def _request(self, path: str, method: str = "GET", data: bytes | None = None) -> HttpResult:
         headers = {"Content-Type": "application/json"} if data else {}
         request = urllib.request.Request(
             self.base_url + path, data=data, headers=headers, method=method
