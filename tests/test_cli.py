@@ -33,7 +33,6 @@ def assert_golden(name: str, text: str) -> None:
         assert text == f.read(), f"output does not match {path}"
 
 
-# -- pages ----------------------------------------------------------------
 
 
 def test_pages_lists_every_registered_path() -> None:
@@ -42,7 +41,6 @@ def test_pages_lists_every_registered_path() -> None:
     assert_golden("pages.json", out)
 
 
-# -- snapshot ---------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -68,7 +66,6 @@ def test_tree_is_the_default_format() -> None:
     assert default == explicit
 
 
-# -- callbacks --------------------------------------------------------------
 
 
 def test_callbacks_matches_golden() -> None:
@@ -77,7 +74,6 @@ def test_callbacks_matches_golden() -> None:
     assert_golden("callbacks.json", out)
 
 
-# -- invoke -----------------------------------------------------------------
 
 
 def test_invoke_with_explicit_value_matches_golden() -> None:
@@ -125,7 +121,6 @@ def test_invoke_clientside_fails_cleanly() -> None:
     assert code == 1
 
 
-# -- set ---------------------------------------------------------------------
 
 
 def test_set_matches_golden() -> None:
@@ -146,7 +141,6 @@ def test_set_without_triggered_callback_fails_cleanly() -> None:
     assert code == 1
 
 
-# -- explore -----------------------------------------------------------------
 
 
 def test_explore_matches_golden() -> None:
@@ -166,7 +160,6 @@ def test_explore_without_options_fails_cleanly() -> None:
     assert code == 1
 
 
-# -- errors -----------------------------------------------------------------
 
 
 def test_missing_app_fails_cleanly(tmp_path, monkeypatch) -> None:

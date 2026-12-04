@@ -34,6 +34,7 @@
 - Absolute imports (TNA: SHOULD); no `import *`; f-strings only.
 - Logging via `logging` (structured), never `print` in libraries; `logger.exception` in except blocks.
 - Rule of three before abstracting; no speculative generics or config dicts.
+- No divider/section comments (`# --- ... ---`). If a file needs section dividers, split it into modules instead.
 
 ## 6. Testing
 - We want to write code that provides as many "pure functions" as possible clear input and output to test against. 

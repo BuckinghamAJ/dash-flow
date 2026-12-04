@@ -53,6 +53,43 @@ Page paths are discovered by following `href` links in the layouts, so
 `pages` and `health` need the page registry, which a running server does not
 expose — use `--app` for those.
 
+**Serve mode (the daemon)** — `dij serve` imports the app once and keeps it
+warm in a background daemon, together with a *session*: the client-side value
+model a browser tab would hold. Every later `dij` command for that app
+auto-attaches (no flags); without a daemon, `dij` prints a one-line notice and
+runs in-process as before.
+
+```sh
+dij serve --app examples.app:app         # start the daemon (idempotent)
+dij set counter-btn.n_clicks=1           # remembered in the session...
+dij snapshot --path /counter             # ...so the UI now shows "Clicks: 1"
+dij invoke --output counter-output.children   # uses remembered input values
+dij session                              # what the session remembers
+# {"counter-btn.n_clicks": 1, "counter-output.children": "Clicks: 1"}
+dij session reset                        # back to the layout's values
+dij serve --status                       # pid, port, since, fingerprint
+dij serve --stop
+```
+
+Why this matters for agents: `dij` can now test **multi-step interactions**.
+Clicking a button accumulates (`n_clicks=1`, then `2`), a `set` sticks for later
+commands, and `snapshot` shows what the app would really render after those
+steps — which in-process one-shot runs (or Dash's stateless server) cannot do.
+`set` records its input and the outputs it caused; `invoke --set` records only
+the explicit values; `explore` records nothing.
+
+The daemon also watches the app's source files. Before every command it
+re-checks a fingerprint of the source; when it changed, the daemon reloads the
+app in place, resets the session, and says so on stderr:
+`dij: app source changed; daemon reloaded and reset the session`. A stale
+answer is never returned, and you never restart the daemon by hand after
+touching code.
+
+State lives in `$XDG_RUNTIME_DIR/dij/` (one small JSON file per app spec); two
+apps can be served at once. If the daemon dies, the next command falls back to
+in-process automatically. `dij serve` is the one command that never attaches to
+its own daemon.
+
 ## What the output means
 
 **pages** — a JSON list of paths: `["/", "/counter", "/data"]`.
