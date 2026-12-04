@@ -8,7 +8,7 @@ import os
 import sys
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 
 from . import callbacks as callback_graph
 from . import invoke as invocations
@@ -183,6 +183,8 @@ def _dispatch(args: argparse.Namespace) -> int:
     if isinstance(result, int):
         return result
     _print(result)
+    if args.command is Command.HEALTH and isinstance(result, dict) and not result["ok"]:
+        return 1
     return 0
 
 
@@ -230,9 +232,6 @@ def _run_via_daemon(conn: DaemonConnection, args: argparse.Namespace) -> JsonVal
         return response.exit_code or 1
     if response.reloaded:
         print("dij: app source changed; daemon reloaded and reset the session", file=sys.stderr)
-    if args.command is Command.HEALTH:
-        print(cast("str", response.result))
-        return response.exit_code
     return response.result
 
 
@@ -289,9 +288,10 @@ def _run(app_session: load.AppSession, args: argparse.Namespace) -> JsonValue | 
             return [result.to_json() for result in invocations.explore(app_session, args.spec)]
         case Command.HEALTH:
             checks = run_checks(app_session)
-            for check in checks:
-                print(f"{check.status:<5} {check.message}")
-            return 1 if has_failures(checks) else 0
+            return {
+                "ok": not has_failures(checks),
+                "checks": [check.to_json() for check in checks],
+            }
         case Command.SESSION:
             raise RuntimeError("session needs a running daemon; start one with `dij serve`")
 

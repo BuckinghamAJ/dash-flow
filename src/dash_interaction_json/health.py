@@ -26,6 +26,9 @@ class Check:
     status: CheckStatus
     message: str
 
+    def to_json(self) -> JsonObj:
+        return {"status": self.status.value, "message": self.message}
+
 
 @dataclass(frozen=True, slots=True)
 class PageLayouts:

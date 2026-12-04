@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import logging
 import socket
 import sys
 import threading
-from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -117,13 +115,9 @@ def _session(request: Request, state: DaemonState) -> Response:
 def _run_and_record(request: Request, state: DaemonState) -> Response:
     from .. import cli
 
-    out = io.StringIO()
-    with redirect_stdout(out):
-        result = cli._run(state.app_session(), _namespace(request))
+    result = cli._run(state.app_session(), _namespace(request))
     code = result if isinstance(result, int) else 0
     state.session_state = _record(request, state.session_state, result)
-    if request.command == Command.HEALTH:
-        return Response(result=out.getvalue(), exit_code=code)
     return Response(result=result, exit_code=code)
 
 
