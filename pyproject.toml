@@ -15,6 +15,9 @@ dependencies = [
 [project.scripts]
 dij = "dash_interaction_json.cli:main"
 
+[project.entry-points.pytest11]
+dash_interaction_json = "dash_interaction_json.testing.plugin"
+
 [dependency-groups]
 dev = [
     "pytest>=8",

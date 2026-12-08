@@ -8,15 +8,16 @@ override them.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from dash_interaction_json.errors import (
+    CallbackCycleError,
     CallbackNotFoundError,
     CallbackNotRunnableError,
     ParseError,
 )
-from dash_interaction_json.layout import component_props, options_for
+from dash_interaction_json.layout import component_props, options_for, props_from_tree
 from dash_interaction_json.load import AppSession
 from dash_interaction_json.models import (
     CallbackBody,
@@ -25,7 +26,10 @@ from dash_interaction_json.models import (
     JsonObj,
     JsonValue,
     PropRef,
+    parse_tree,
 )
+
+MAX_CASCADE_STEPS = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,19 +110,41 @@ def invoke(
     settings: tuple[InputSetting, ...] = (),
     *,
     props: Mapping[str, JsonObj] | None = None,
+    changed_prop_ids: tuple[str, ...] | None = None,
 ) -> CallbackResponse:
     """Run the callback whose output id contains `output`, return its response.
 
     Inputs not named in `settings` use the values currently in the app's layout.
     """
     dep = session.find_callback(output)
+    return _invoke_dep(
+        session,
+        dep,
+        settings,
+        props=props,
+        changed_prop_ids=changed_prop_ids,
+    )
+
+
+def _invoke_dep(
+    session: AppSession,
+    dep: CallbackSpec,
+    settings: tuple[InputSetting, ...] = (),
+    *,
+    props: Mapping[str, JsonObj] | None = None,
+    changed_prop_ids: tuple[str, ...] | None = None,
+) -> CallbackResponse:
     _check_runnable(dep)
     settings_by_key = {setting.key: setting for setting in settings}
 
     current = component_props(session) if props is None else props
     inputs = tuple(_value(ref, settings_by_key, current) for ref in dep.inputs)
     state = tuple(_value(ref, settings_by_key, current) for ref in dep.state)
-    changed = tuple(settings_by_key) or ((inputs[0].key,) if inputs else ())
+    changed = (
+        changed_prop_ids
+        if changed_prop_ids is not None
+        else (tuple(settings_by_key) or ((inputs[0].key,) if inputs else ()))
+    )
 
     return session.call_callback(
         CallbackBody(
@@ -130,30 +156,174 @@ def invoke(
     )
 
 
-def apply_set(session: AppSession, spec: str) -> SetResult:
-    """Change one input and show exactly what changed.
+@dataclass(frozen=True, slots=True)
+class _PropagationEnv:
+    session: AppSession
+    deps: tuple[CallbackSpec, ...]
+    working: dict[str, JsonObj]
+    cascade: bool
 
-    `spec` is "id.prop=value". Runs every callback the change triggers and
-    reports, per output prop, whether it changed and what it is now.
-    """
-    (setting,) = parse_set_specs([spec])
-    deps = triggered_by(session, setting.id, setting.prop)
-    if not deps:
+
+def apply_setting(
+    session: AppSession,
+    setting: InputSetting,
+    *,
+    cascade: bool = True,
+    path: str | None = None,
+) -> SetResult:
+    """Apply a typed InputSetting, run triggered callbacks (and cascades), report changes."""
+    deps = tuple(session.dependencies())
+    if not _deps_for_triggers(deps, ((setting.id, setting.prop),)):
         raise CallbackNotFoundError(f"no callback is triggered by {setting.key}")
 
-    current = component_props(session)
-    runnable, blocked = runnable_callbacks(deps)
-    changes = [
-        change for dep in runnable for change in _changes_for(dep, setting, current, session)
-    ]
+    working = {k: dict(v) for k, v in component_props(session, path=path).items()}
+    from_value = _old_value(setting.id, setting.prop, working)
+    working[setting.id] = {**working.get(setting.id, {}), setting.prop: setting.value}
+
+    env = _PropagationEnv(session=session, deps=deps, working=working, cascade=cascade)
+    changes, blocked = _propagate(env, ((setting.id, setting.prop),))
 
     return SetResult(
         key=setting.key,
-        from_value=_old_value(setting.id, setting.prop, current),
+        from_value=from_value,
         to_value=setting.value,
-        outputs=tuple(changes),
+        outputs=changes,
         not_run=blocked,
     )
+
+
+def apply_set(
+    session: AppSession,
+    spec: str,
+    *,
+    cascade: bool = True,
+    path: str | None = None,
+) -> SetResult:
+    """Change one input and show exactly what changed.
+
+    `spec` is "id.prop=value". Runs every callback the change triggers (plus any
+    downstream cascades when `cascade=True`) and reports what changed.
+    """
+    (setting,) = parse_set_specs([spec])
+    return apply_setting(session, setting, cascade=cascade, path=path)
+
+
+def run_initial_callbacks(
+    session: AppSession, *, path: str = "/"
+) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
+    """Run all `prevent_initial_call=False` callbacks for the active page and cascade."""
+    deps = tuple(session.dependencies())
+    working = {k: dict(v) for k, v in component_props(session, path=path).items()}
+    initial_deps = [dep for dep in deps if _is_initial_for_page(dep, working)]
+    runnable, blocked = runnable_callbacks(initial_deps)
+
+    changes: list[OutputChange] = []
+    cascade_triggers: list[tuple[str, str]] = []
+    for dep in runnable:
+        dep_changes = _run_and_apply(session, dep, working, changed_prop_ids=())
+        changes.extend(dep_changes)
+        cascade_triggers.extend((c.id, c.prop) for c in dep_changes)
+
+    if not cascade_triggers:
+        return tuple(changes), blocked
+
+    env = _PropagationEnv(session=session, deps=deps, working=working, cascade=True)
+    more_changes, more_blocked = _propagate(env, tuple(cascade_triggers))
+    changes.extend(more_changes)
+    return tuple(changes), _dedupe_str((*blocked, *more_blocked))
+
+
+def _is_initial_for_page(dep: CallbackSpec, props: Mapping[str, JsonObj]) -> bool:
+    if dep.prevent_initial_call or "_pages_content" in dep.output or not dep.inputs:
+        return False
+    return all(
+        isinstance(ref.id, str) and not ref.id.startswith("_pages_") and ref.id in props
+        for ref in dep.inputs
+    )
+
+
+def _deps_for_triggers(
+    deps: tuple[CallbackSpec, ...], triggers: tuple[tuple[str, str], ...]
+) -> list[CallbackSpec]:
+    trigger_set = set(triggers)
+    matched: list[CallbackSpec] = []
+    seen_outputs: set[str] = set()
+    for dep in deps:
+        if dep.output in seen_outputs:
+            continue
+        if any((ref.id, ref.prop) in trigger_set for ref in dep.inputs if isinstance(ref.id, str)):
+            seen_outputs.add(dep.output)
+            matched.append(dep)
+    return matched
+
+
+def _propagate(
+    env: _PropagationEnv,
+    initial_triggers: tuple[tuple[str, str], ...],
+) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
+    frontier = initial_triggers
+    changes: list[OutputChange] = []
+    blocked_all: list[str] = []
+    steps = 0
+
+    while frontier:
+        triggered = _deps_for_triggers(env.deps, frontier)
+        runnable, blocked = runnable_callbacks(triggered)
+        blocked_all.extend(blocked)
+        frontier_set = set(frontier)
+        next_frontier: list[tuple[str, str]] = []
+        for dep in runnable:
+            steps += 1
+            if steps > MAX_CASCADE_STEPS:
+                raise CallbackCycleError(
+                    f"cascading callbacks exceeded {MAX_CASCADE_STEPS} steps (last: {dep.output})"
+                )
+            changed_ids = _changed_keys_for(dep, frontier_set)
+            dep_changes = _run_and_apply(
+                env.session, dep, env.working, changed_prop_ids=changed_ids
+            )
+            changes.extend(dep_changes)
+            if env.cascade:
+                next_frontier.extend((c.id, c.prop) for c in dep_changes)
+        if not env.cascade:
+            break
+        frontier = tuple(next_frontier)
+
+    return tuple(changes), _dedupe_str(blocked_all)
+
+
+def _changed_keys_for(dep: CallbackSpec, frontier_set: set[tuple[str, str]]) -> tuple[str, ...]:
+    return tuple(
+        ref.key
+        for ref in dep.inputs
+        if isinstance(ref.id, str) and (ref.id, ref.prop) in frontier_set
+    )
+
+
+def _run_and_apply(
+    session: AppSession,
+    dep: CallbackSpec,
+    working: dict[str, JsonObj],
+    *,
+    changed_prop_ids: tuple[str, ...],
+) -> tuple[OutputChange, ...]:
+    response = _invoke_dep(session, dep, (), props=working, changed_prop_ids=changed_prop_ids)
+    dep_changes = _changes_for_response(dep, response, working)
+    for change in dep_changes:
+        _apply_change_to_props(working, change)
+    return dep_changes
+
+
+def _apply_change_to_props(working: dict[str, JsonObj], change: OutputChange) -> None:
+    working[change.id] = {**working.get(change.id, {}), change.prop: change.after}
+    if change.prop == "children" and change.after is not None:
+        mounted = props_from_tree(parse_tree(change.after))
+        for child_id, child_props in mounted.items():
+            working[child_id] = dict(child_props)
+
+
+def _dedupe_str(items: Iterable[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(items))
 
 
 def explore(session: AppSession, spec: str) -> list[ExploreResult]:
@@ -238,16 +408,19 @@ def _check_runnable(dep: CallbackSpec) -> None:
         )
 
 
-def _changes_for(
+def _changes_for_response(
     dep: CallbackSpec,
-    setting: InputSetting,
+    response: CallbackResponse,
     current: Mapping[str, JsonObj],
-    session: AppSession,
 ) -> tuple[OutputChange, ...]:
-    response = invoke(session, dep.output, (setting,), props=current)
+    if response.prevented:
+        return ()
     changes = []
     for out in dep.outputs:
-        after = _prop_value(response.outputs, out.id, out.prop)
+        entry = response.outputs.get(out.id)
+        if not isinstance(entry, dict) or out.prop not in entry:
+            continue
+        after = entry[out.prop]
         before = _old_value(out.id, out.prop, current)
         changes.append(
             OutputChange(
@@ -260,13 +433,6 @@ def _changes_for(
             )
         )
     return tuple(changes)
-
-
-def _prop_value(outputs: JsonObj, id_: str, prop: str) -> JsonValue:
-    entry = outputs.get(id_)
-    if not isinstance(entry, dict):
-        return None
-    return entry.get(prop)
 
 
 def _value(

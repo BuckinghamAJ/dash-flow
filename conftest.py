@@ -7,6 +7,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+pytest_plugins = ["dash_interaction_json.testing.plugin"]
+
 
 @pytest.fixture(autouse=True)
 def _isolated_daemon_state(

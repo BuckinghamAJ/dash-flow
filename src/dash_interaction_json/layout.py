@@ -21,6 +21,7 @@ from dash_interaction_json.models import (
     JsonObj,
     JsonValue,
     WildcardId,
+    children_to_json,
     iter_nodes,
 )
 
@@ -338,17 +339,39 @@ def _fill(tree: Children, wanted: dict[str, frozenset[str]]) -> Children:
     return tree.model_copy(update={"props": props, "children": _fill(tree.children, wanted)})
 
 
-def component_props(session: AppSession) -> dict[str, JsonObj]:
-    """id -> props for every component on every page (first page wins)."""
+def props_from_tree(tree: Children) -> dict[str, JsonObj]:
+    """id -> props (including serialized children) for every component in a tree."""
     props_by_id: dict[str, JsonObj] = {}
-    for path in session.all_page_paths():
+    for node in iter_nodes(tree):
+        if isinstance(node.id, str) and node.id not in props_by_id:
+            props = dict(node.props)
+            if node.children is not None:
+                props["children"] = children_to_json(node.children)
+            props_by_id[node.id] = props
+    return props_by_id
+
+
+def _merge_props(target: dict[str, JsonObj], tree: Children) -> None:
+    for id_, props in props_from_tree(tree).items():
+        target.setdefault(id_, props)
+
+
+def component_props(session: AppSession, *, path: str | None = None) -> dict[str, JsonObj]:
+    """id -> props for every component on `path` (or every page when `path` is None)."""
+    props_by_id: dict[str, JsonObj] = {}
+    if path is not None:
+        _merge_props(props_by_id, session.page_layout(path))
+        if session.is_multi_page():
+            _merge_props(props_by_id, session.raw_layout(path))
+        return props_by_id
+    for page_path in session.all_page_paths():
         try:
-            tree = session.page_layout(path)
+            tree = session.page_layout(page_path)
         except DijError:
             continue
-        for node in iter_nodes(tree):
-            if isinstance(node.id, str) and node.id not in props_by_id:
-                props_by_id[node.id] = node.props
+        _merge_props(props_by_id, tree)
+    if session.is_multi_page():
+        _merge_props(props_by_id, session.raw_layout("/"))
     return props_by_id
 
 

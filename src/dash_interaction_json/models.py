@@ -136,6 +136,7 @@ class CallbackSpec(BaseModel):
     inputs: list[PropRef]
     state: list[PropRef]
     clientside: bool = False
+    prevent_initial_call: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -180,7 +181,8 @@ class CallbackResponse(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    outputs: JsonObj
+    outputs: JsonObj = Field(default_factory=dict)
+    prevented: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -203,7 +205,8 @@ class PageInfo:
 def parse_output(output: str) -> list[OutputRef]:
     """`"..a.children..b.figure.."` -> [OutputRef(a, children), OutputRef(b, figure)].
 
-    Single outputs (`"a.children"`) become a one-element list.
+    Single outputs (`"a.children"`) become a one-element list. Strips any
+    `allow_duplicate=True` `@hash` suffix from the property name.
     """
     # Splitting on ".." leaves a stray leading dot on segments that follow
     # the three-dot separator.
@@ -211,5 +214,25 @@ def parse_output(output: str) -> list[OutputRef]:
     refs = []
     for part in parts:
         id_, _, prop = part.rpartition(".")
-        refs.append(OutputRef(id=id_ or part, prop=prop or "children"))
+        clean_prop = (prop or "children").split("@", 1)[0]
+        refs.append(OutputRef(id=id_ or part, prop=clean_prop))
     return refs
+
+
+def component_to_json(node: ComponentNode) -> JsonObj:
+    """Serialize a ComponentNode back to Dash wire JSON."""
+    props: JsonObj = dict(node.props)
+    if node.id is not None:
+        props["id"] = node.id
+    if node.children is not None:
+        props["children"] = children_to_json(node.children)
+    return {"type": node.type, "namespace": node.namespace, "props": props}
+
+
+def children_to_json(tree: Children) -> JsonValue:
+    """Serialize a parsed Children tree back to Dash wire JSON."""
+    if isinstance(tree, ComponentNode):
+        return component_to_json(tree)
+    if isinstance(tree, list):
+        return [children_to_json(child) for child in tree]
+    return tree

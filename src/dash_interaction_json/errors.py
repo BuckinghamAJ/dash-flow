@@ -33,3 +33,11 @@ class OptionsNotFoundError(DijError):
 
 class DaemonError(DijError):
     """Failed to start, reach, or communicate with the dij daemon."""
+
+
+class CallbackCycleError(DijError):
+    """Cascading callbacks exceeded the maximum step limit."""
+
+
+class FlowAssertionError(DijError, AssertionError):
+    """A flow assertion step failed."""

@@ -162,6 +162,8 @@ class AppSession:
     def call_callback(self, body: CallbackBody) -> CallbackResponse:
         """POST one callback to /_dash-update-component."""
         resp = self.client.post("/_dash-update-component", body.to_wire())
+        if resp.status_code == 204:
+            return CallbackResponse(outputs={}, prevented=True)
         if resp.status_code != 200:
             detail = _server_error(resp)
             raise TransportError(f"callback {body.output} failed ({resp.status_code}): {detail}")
@@ -177,6 +179,8 @@ class AppSession:
                 "page listing needs the app imported in-process (--app); "
                 "a running server does not expose its page registry"
             )
+        if not getattr(self.app, "use_pages", False):
+            return []
         infos = [
             PageInfo(
                 path=page["path"],
@@ -187,8 +191,16 @@ class AppSession:
         ]
         return sorted(infos, key=lambda info: info.path)
 
+    def is_multi_page(self) -> bool:
+        """Whether the app uses Dash's multi-page `_pages_content` callback."""
+        try:
+            self.find_callback()
+        except CallbackNotFoundError:
+            return False
+        return True
+
     def find_callback(self, output: str | None = None) -> CallbackSpec:
-        """Find a callback by its output id. Substring match on the output string.
+        """Find a callback by its output id. Exact match first, then substring.
 
         With no argument, returns the internal multi-page navigation callback
         (the one that fills `_pages_content`), or raises if there is none.
@@ -199,7 +211,12 @@ class AppSession:
                 if "_pages_content" in dep.output:
                     return dep
             raise CallbackNotFoundError("no pages callback: this is not a multi-page app")
-        matches = [dep for dep in deps if output in dep.output]
+        matches: list[CallbackSpec] = []
+        for dep in deps:
+            if dep.output == output:
+                return dep
+            if output in dep.output:
+                matches.append(dep)
         if not matches:
             raise CallbackNotFoundError(f"no callback found for output {output!r}")
         if len(matches) > 1:
@@ -210,11 +227,13 @@ class AppSession:
     def all_page_paths(self) -> list[str]:
         """Every page path we can reach.
 
-        In-process this is the page registry. Over HTTP the registry is not
-        reachable, so paths are discovered from `href` links in the layouts.
+        In-process this is the page registry (or `["/"]` for single-page apps).
+        Over HTTP the registry is not reachable, so paths are discovered from
+        `href` links in the layouts.
         """
         if self.app is not None:
-            return [page.path for page in self.pages()]
+            pages = self.pages()
+            return [page.path for page in pages] if pages else ["/"]
         seen: set[str] = {"/"}
         queue = ["/"]
         found: list[str] = []
@@ -325,10 +344,14 @@ def _import_file(path: Path) -> ModuleType:
     return module
 
 
+def from_app(app: dash.Dash) -> AppSession:
+    """Wrap an already-imported Dash instance in an in-process AppSession."""
+    return AppSession(client=InProcessTransport(app.server.test_client()), app=app)
+
+
 def session(spec: str | None = None) -> AppSession:
     """Load the app spec and return a ready AppSession (in-process)."""
-    app = load_app(spec)
-    return AppSession(client=InProcessTransport(app.server.test_client()), app=app)
+    return from_app(load_app(spec))
 
 
 def attach(url: str) -> AppSession:
