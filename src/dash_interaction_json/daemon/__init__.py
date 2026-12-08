@@ -10,9 +10,14 @@ The daemon never serves the app to a browser; it is only a control server for
 it is not.
 """
 
-from .client import try_connect
-from .discovery import source_fingerprint, state_path, write_state
-from .protocol import (
+from dash_interaction_json.daemon.client import try_connect
+from dash_interaction_json.daemon.discovery import (
+    log_path,
+    source_fingerprint,
+    state_path,
+    write_state,
+)
+from dash_interaction_json.daemon.protocol import (
     Command,
     DaemonConnection,
     DaemonInfo,
@@ -20,7 +25,7 @@ from .protocol import (
     Response,
     SessionAction,
 )
-from .serve import ServeAction, serve
+from dash_interaction_json.daemon.serve import ServeAction, ServeResult, serve
 
 __all__ = [
     "Command",
@@ -29,7 +34,9 @@ __all__ = [
     "Request",
     "Response",
     "ServeAction",
+    "ServeResult",
     "SessionAction",
+    "log_path",
     "serve",
     "source_fingerprint",
     "state_path",

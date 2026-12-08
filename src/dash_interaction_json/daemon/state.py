@@ -12,10 +12,10 @@ from typing import cast
 
 import dash
 
-from ..invoke import InputSetting
-from ..load import AppSession, Transport
-from ..models import Children, ComponentNode, JsonValue
-from .protocol import DaemonInfo
+from dash_interaction_json.daemon.protocol import DaemonInfo
+from dash_interaction_json.invoke import InputSetting
+from dash_interaction_json.load import AppSession, Transport
+from dash_interaction_json.models import Children, ComponentNode, JsonValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,22 +70,22 @@ def overlay_tree(tree: Children, state: SessionState) -> Children:
     return tree.model_copy(update={"props": {**tree.props, **props}, "children": child})
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _SessionAppSession(AppSession):
-    """AppSession whose layouts carry the session values, so cli._run and
+    """AppSession whose layouts carry the session values, so commands.execute and
     everything it calls (component_props, fill_defaults, snapshot) see the
     session with no overlay parameters."""
 
     state: SessionState = field(default_factory=SessionState)
 
     def raw_layout(self, path: str = "/") -> ComponentNode:
-        return cast("ComponentNode", overlay_tree(super().raw_layout(path), self.state))
+        return cast("ComponentNode", overlay_tree(AppSession.raw_layout(self, path), self.state))
 
     def page_layout(self, path: str = "/") -> Children:
-        return overlay_tree(super().page_layout(path), self.state)
+        return overlay_tree(AppSession.page_layout(self, path), self.state)
 
 
-@dataclass
+@dataclass(slots=True)
 class DaemonState:
     """Deliberately mutable: the one place in dij that owns state over time."""
 

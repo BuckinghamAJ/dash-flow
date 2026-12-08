@@ -7,13 +7,14 @@ with the callback graph so every component knows what it is wired to.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import Literal, cast
 
-from .load import AppSession
-from .models import (
+from dash_interaction_json.errors import DijError, OptionsNotFoundError
+from dash_interaction_json.load import AppSession
+from dash_interaction_json.models import (
     CallbackSpec,
     Children,
     ComponentNode,
@@ -23,7 +24,7 @@ from .models import (
     iter_nodes,
 )
 
-type ViewTree = NodeView | str | int | float | bool | None | list[ViewTree] | JsonObj
+type ViewTree = NodeView | str | int | float | bool | list[ViewTree] | JsonObj | None
 
 # Props that never help an agent understand the app.
 SKIP_PROPS = frozenset(
@@ -223,25 +224,27 @@ def snapshot(
     """
     role_map = roles(deps)
     if fmt == "flat":
-        return list(_flat_rows(tree, role_map, frontend))
+        return list(_flat_rows(tree, role_map, frontend=frontend))
     # A page layout is always one component, so the tree root is a node.
-    return cast(NodeView, _node_view(tree, role_map, frontend))
+    return cast("NodeView", _node_view(tree, role_map, frontend=frontend))
 
 
-def _node_view(tree: Children, role_map: dict[str, RoleInfo], frontend: bool) -> ViewTree:
+def _node_view(tree: Children, role_map: dict[str, RoleInfo], *, frontend: bool) -> ViewTree:
     if isinstance(tree, ComponentNode):
-        return _view_from_node(tree, role_map, frontend)
+        return _view_from_node(tree, role_map, frontend=frontend)
     if isinstance(tree, list):
-        return [_node_view(child, role_map, frontend) for child in tree]
+        return [_node_view(child, role_map, frontend=frontend) for child in tree]
     return tree
 
 
-def _view_from_node(node: ComponentNode, role_map: dict[str, RoleInfo], frontend: bool) -> NodeView:
-    props = _kept_props(node, frontend)
+def _view_from_node(
+    node: ComponentNode, role_map: dict[str, RoleInfo], *, frontend: bool
+) -> NodeView:
+    props = _kept_props(node, frontend=frontend)
     info = role_map.get(node.id) if isinstance(node.id, str) else None
     text = node.children if isinstance(node.children, str) else None
     child_views = (
-        _node_view(node.children, role_map, frontend)
+        _node_view(node.children, role_map, frontend=frontend)
         if not isinstance(node.children, str)
         else None
     )
@@ -257,14 +260,15 @@ def _view_from_node(node: ComponentNode, role_map: dict[str, RoleInfo], frontend
     )
 
 
-def _kept_props(node: ComponentNode, frontend: bool) -> JsonObj:
+def _kept_props(node: ComponentNode, *, frontend: bool) -> JsonObj:
     skipped = SKIP_PROPS | (set() if frontend else STYLE_PROPS)
     kept: JsonObj = {}
     for key, value in node.props.items():
         if key in skipped or value is None:
             continue
-        if _simplifiable(value):
-            kept[key] = _simplify(value)
+        simplified = _simplify(value)
+        if _simplifiable(simplified):
+            kept[key] = simplified
         elif frontend and key in STYLE_PROPS:
             kept[key] = value
     return kept
@@ -287,7 +291,9 @@ def _simplify(value: JsonValue) -> JsonValue:
     return value
 
 
-def _flat_rows(tree: Children, role_map: dict[str, RoleInfo], frontend: bool) -> Iterator[RowView]:
+def _flat_rows(
+    tree: Children, role_map: dict[str, RoleInfo], *, frontend: bool
+) -> Iterator[RowView]:
     for node in iter_nodes(tree):
         if not isinstance(node.id, str):
             continue
@@ -296,7 +302,7 @@ def _flat_rows(tree: Children, role_map: dict[str, RoleInfo], frontend: bool) ->
             id=node.id,
             type=node.type,
             role=info.role if info else "static",
-            props=_kept_props(node, frontend),
+            props=_kept_props(node, frontend=frontend),
             callbacks=info.callbacks if info else (),
             updated_props=info.updated_props if info else (),
         )
@@ -338,7 +344,7 @@ def component_props(session: AppSession) -> dict[str, JsonObj]:
     for path in session.all_page_paths():
         try:
             tree = session.page_layout(path)
-        except RuntimeError:
+        except DijError:
             continue
         for node in iter_nodes(tree):
             if isinstance(node.id, str) and node.id not in props_by_id:
@@ -346,13 +352,13 @@ def component_props(session: AppSession) -> dict[str, JsonObj]:
     return props_by_id
 
 
-def options_for(id_: str, prop: str, props_by_id: dict[str, JsonObj]) -> list[JsonValue]:
+def options_for(id_: str, prop: str, props_by_id: Mapping[str, JsonObj]) -> list[JsonValue]:
     """Allowed values for an input, from its options/values prop."""
     props = props_by_id.get(id_, {})
     raw = props.get("options", props.get("values")) if prop == "value" else props.get(prop)
     if not isinstance(raw, list) or not raw:
-        raise RuntimeError(f"no options known for {id_}.{prop}")
-    values = _simplify(raw) if isinstance(raw, list) else raw
+        raise OptionsNotFoundError(f"no options known for {id_}.{prop}")
+    values = _simplify(raw)
     if not isinstance(values, list) or any(item is None for item in values):
-        raise RuntimeError(f"could not read options for {id_}.{prop}")
+        raise OptionsNotFoundError(f"could not read options for {id_}.{prop}")
     return values

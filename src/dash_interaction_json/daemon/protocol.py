@@ -8,8 +8,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from ..load import HttpResult
-from ..models import JsonValue
+from dash_interaction_json.load import HttpResult
+from dash_interaction_json.models import JsonValue
 
 CALL_TIMEOUT = 300.0
 
@@ -23,6 +23,7 @@ class Command(StrEnum):
     EXPLORE = "explore"
     HEALTH = "health"
     SESSION = "session"
+    SERVE = "serve"
     PING = "ping"
     SHUTDOWN = "shutdown"
 

@@ -8,11 +8,17 @@ override them.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from .layout import component_props, options_for
-from .load import AppSession
-from .models import (
+from dash_interaction_json.errors import (
+    CallbackNotFoundError,
+    CallbackNotRunnableError,
+    ParseError,
+)
+from dash_interaction_json.layout import component_props, options_for
+from dash_interaction_json.load import AppSession
+from dash_interaction_json.models import (
     CallbackBody,
     CallbackResponse,
     CallbackSpec,
@@ -98,6 +104,8 @@ def invoke(
     session: AppSession,
     output: str,
     settings: tuple[InputSetting, ...] = (),
+    *,
+    props: Mapping[str, JsonObj] | None = None,
 ) -> CallbackResponse:
     """Run the callback whose output id contains `output`, return its response.
 
@@ -107,7 +115,7 @@ def invoke(
     _check_runnable(dep)
     settings_by_key = {setting.key: setting for setting in settings}
 
-    current = component_props(session)
+    current = component_props(session) if props is None else props
     inputs = tuple(_value(ref, settings_by_key, current) for ref in dep.inputs)
     state = tuple(_value(ref, settings_by_key, current) for ref in dep.state)
     changed = tuple(settings_by_key) or ((inputs[0].key,) if inputs else ())
@@ -131,7 +139,7 @@ def apply_set(session: AppSession, spec: str) -> SetResult:
     (setting,) = parse_set_specs([spec])
     deps = triggered_by(session, setting.id, setting.prop)
     if not deps:
-        raise RuntimeError(f"no callback is triggered by {setting.key}")
+        raise CallbackNotFoundError(f"no callback is triggered by {setting.key}")
 
     current = component_props(session)
     runnable, blocked = runnable_callbacks(deps)
@@ -156,25 +164,28 @@ def explore(session: AppSession, spec: str) -> list[ExploreResult]:
     """
     id_, _, prop = spec.rpartition(".")
     if not id_:
-        raise RuntimeError(f"explore expects id.prop, got {spec!r}")
+        raise ParseError(f"explore expects id.prop, got {spec!r}")
 
     current = component_props(session)
     options = options_for(id_, prop, current)
     deps = triggered_by(session, id_, prop)
     if not deps:
-        raise RuntimeError(f"no callback is triggered by {id_}.{prop}")
+        raise CallbackNotFoundError(f"no callback is triggered by {id_}.{prop}")
     runnable, blocked = runnable_callbacks(deps)
 
-    criteria = _ExploreCriteria(id_=id_, prop=prop, runnable=runnable, blocked=blocked)
+    criteria = _ExploreCriteria(
+        id_=id_, prop=prop, runnable=tuple(runnable), blocked=blocked, props=current
+    )
     return [_explore_option(session, criteria, option) for option in options]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _ExploreCriteria:
     id_: str
     prop: str
-    runnable: list[CallbackSpec]
+    runnable: tuple[CallbackSpec, ...]
     blocked: tuple[str, ...]
+    props: Mapping[str, JsonObj]
 
 
 def _explore_option(
@@ -182,7 +193,8 @@ def _explore_option(
 ) -> ExploreResult:
     settings = (InputSetting(id=criteria.id_, prop=criteria.prop, value=option),)
     outputs: JsonObj = {
-        dep.output: invoke(session, dep.output, settings).outputs for dep in criteria.runnable
+        dep.output: invoke(session, dep.output, settings, props=criteria.props).outputs
+        for dep in criteria.runnable
     }
     return ExploreResult(
         key=f"{criteria.id_}.{criteria.prop}",
@@ -219,18 +231,20 @@ def runnable_callbacks(
 
 def _check_runnable(dep: CallbackSpec) -> None:
     if dep.clientside:
-        raise RuntimeError(f"cannot run clientside callback {dep.output!r}")
+        raise CallbackNotRunnableError(f"cannot run clientside callback {dep.output!r}")
     if dep.pattern_matching:
-        raise RuntimeError(f"cannot run pattern-matching callback {dep.output!r} (v1 limitation)")
+        raise CallbackNotRunnableError(
+            f"cannot run pattern-matching callback {dep.output!r} (v1 limitation)"
+        )
 
 
 def _changes_for(
     dep: CallbackSpec,
     setting: InputSetting,
-    current: dict[str, JsonObj],
+    current: Mapping[str, JsonObj],
     session: AppSession,
 ) -> tuple[OutputChange, ...]:
-    response = invoke(session, dep.output, (setting,))
+    response = invoke(session, dep.output, (setting,), props=current)
     changes = []
     for out in dep.outputs:
         after = _prop_value(response.outputs, out.id, out.prop)
@@ -258,17 +272,17 @@ def _prop_value(outputs: JsonObj, id_: str, prop: str) -> JsonValue:
 def _value(
     ref: PropRef,
     settings_by_key: dict[str, InputSetting],
-    current: dict[str, JsonObj],
+    current: Mapping[str, JsonObj],
 ) -> PropRef:
     """One input/state with its `value` filled in."""
     if not isinstance(ref.id, str):
-        raise RuntimeError(f"cannot fill value for pattern-matching ref {ref.key}")
+        raise CallbackNotRunnableError(f"cannot fill value for pattern-matching ref {ref.key}")
     setting = settings_by_key.get(ref.key)
     value = setting.value if setting else _old_value(ref.id, ref.prop, current)
     return ref.model_copy(update={"value": value})
 
 
-def _old_value(id_: str, prop: str, current: dict[str, JsonObj]) -> JsonValue:
+def _old_value(id_: str, prop: str, current: Mapping[str, JsonObj]) -> JsonValue:
     props = current.get(id_)
     value = props.get(prop) if isinstance(props, dict) else None
     if value is None and prop == "n_clicks":
@@ -294,9 +308,9 @@ def parse_set_specs(specs: list[str]) -> tuple[InputSetting, ...]:
     for spec in specs:
         key, sep, raw = spec.partition("=")
         if not sep:
-            raise RuntimeError(f"set expects id.prop=value, got {spec!r}")
+            raise ParseError(f"set expects id.prop=value, got {spec!r}")
         id_, _, prop = key.rpartition(".")
         if not id_:
-            raise RuntimeError(f"set expects id.prop=value, got {spec!r}")
+            raise ParseError(f"set expects id.prop=value, got {spec!r}")
         settings.append(InputSetting(id=id_, prop=prop, value=parse_set_value(raw)))
     return tuple(settings)

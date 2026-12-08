@@ -8,13 +8,14 @@ Regenerate after intentional changes with:
 import io
 import os
 from contextlib import redirect_stdout
+from pathlib import Path
 
 import pytest
 
 from dash_interaction_json import cli
 
 APP = "examples.app:app"
-SNAPDIR = os.path.join(os.path.dirname(__file__), "snapshots")
+SNAPDIR = Path(__file__).parent / "snapshots"
 
 
 def run_dij(*argv: str) -> tuple[int, str]:
@@ -25,12 +26,10 @@ def run_dij(*argv: str) -> tuple[int, str]:
 
 
 def assert_golden(name: str, text: str) -> None:
-    path = os.path.join(SNAPDIR, name)
+    path = SNAPDIR / name
     if os.environ.get("DIJ_UPDATE_SNAPSHOTS"):
-        with open(path, "w") as f:
-            f.write(text)
-    with open(path) as f:
-        assert text == f.read(), f"output does not match {path}"
+        path.write_text(text)
+    assert text == path.read_text(), f"output does not match {path}"
 
 
 def test_pages_lists_every_registered_path() -> None:
@@ -140,7 +139,8 @@ def test_explore_matches_golden() -> None:
 def test_explore_collects_every_option() -> None:
     code, out = run_dij("explore", "data-dropdown.value", "--app", APP)
     assert code == 0
-    assert '"growth"' in out and '"margin"' in out
+    assert '"growth"' in out
+    assert '"margin"' in out
 
 
 def test_explore_without_options_fails_cleanly() -> None:

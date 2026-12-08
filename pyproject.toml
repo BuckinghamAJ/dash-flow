@@ -35,16 +35,32 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = [
-    "E",     # pycodestyle errors
-    "W",     # pycodestyle warnings
-    "F",     # pyflakes
-    "I",     # isort
-    "UP",    # pyupgrade
-    "B",     # flake8-bugbear
+    "E",       # pycodestyle errors
+    "W",       # pycodestyle warnings
+    "F",       # pyflakes
+    "I",       # isort
+    "UP",      # pyupgrade
+    "B",       # flake8-bugbear
+    "ANN001",  # missing type annotation for function argument
+    "ANN201",  # missing return type annotation for public function
+    "ANN202",  # missing return type annotation for private function
     "ANN401",  # disallow Any in type annotations
-    "C901",  # McCabe cyclomatic complexity
-    "PLR0913",  # too many function arguments
+    "BLE",     # disallow blind except Exception
+    "C901",    # McCabe cyclomatic complexity
+    "DTZ",     # require tz-aware datetimes
+    "FBT",     # disallow boolean positional trap
+    "PLR0913", # too many function arguments
+    "PTH",     # prefer pathlib over os.path
+    "PT",      # pytest best practices
+    "RUF",     # ruff-specific rules (e.g. RUF012 mutable class attrs)
+    "SIM",     # flake8-simplify
+    "T20",     # disallow print() in library modules
+    "TID252",  # ban relative imports (enforce absolute imports)
+    "TRY400",  # use logger.exception in except blocks
 ]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
 
 [tool.ruff.lint.mccabe]
 # TNA: MUST ≤ 20, SHOULD ≤ 12
@@ -52,6 +68,10 @@ max-complexity = 12
 
 [tool.ruff.lint.pylint]
 max-args = 5  # bundle more in a frozen dataclass
+
+[tool.ruff.lint.per-file-ignores]
+"src/dash_interaction_json/cli.py" = ["T20"]
+"tests/**" = ["ANN", "FBT", "T20"]
 
 [tool.ty.src]
 include = ["src", "examples", "tests"]

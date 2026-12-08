@@ -13,12 +13,14 @@ from typing import NewType, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from dash_interaction_json.errors import ParseError
+
 ComponentId = NewType("ComponentId", str)
 
-type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
+type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
 type JsonObj = dict[str, JsonValue]
 type WildcardId = dict[str, JsonValue]
-type Children = ComponentNode | str | int | float | bool | None | list[Children] | JsonObj
+type Children = ComponentNode | str | int | float | bool | list[Children] | JsonObj | None
 
 
 class ComponentNode(BaseModel):
@@ -28,7 +30,7 @@ class ComponentNode(BaseModel):
     `props` so the tree can be walked structurally.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     type: str
     namespace: str
@@ -54,17 +56,20 @@ def parse_component(raw: JsonObj) -> ComponentNode:
     component_type = raw["type"]
     namespace = raw["namespace"]
     if not isinstance(component_type, str) or not isinstance(namespace, str):
-        raise RuntimeError("component type and namespace must be strings")
+        raise ParseError("component type and namespace must be strings")
     raw_props = raw.get("props")
     props = dict(raw_props) if isinstance(raw_props, dict) else {}
     component_id = props.pop("id", None)
     if component_id is not None and not isinstance(component_id, (str, dict)):
-        raise RuntimeError("component id must be a string or a wildcard dict")
+        raise ParseError("component id must be a string or a wildcard dict")
     children = props.pop("children", None)
+    typed_id: ComponentId | WildcardId | None = (
+        ComponentId(component_id) if isinstance(component_id, str) else component_id
+    )
     return ComponentNode(
         type=component_type,
         namespace=namespace,
-        id=component_id,
+        id=typed_id,
         props=props,
         children=parse_tree(children),
     )
@@ -84,7 +89,7 @@ def iter_nodes(tree: Children) -> Iterator[ComponentNode]:
 class OutputRef(BaseModel):
     """One prop a callback writes."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
     prop: str
@@ -103,7 +108,7 @@ class PropRef(BaseModel):
     passed to it when the callback runs."""
 
     # Dash's wire format calls this "property".
-    model_config = ConfigDict(frozen=True, populate_by_name=True)
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
 
     id: str | WildcardId
     prop: str = Field(alias="property")
@@ -160,7 +165,7 @@ class CallbackBody:
     def to_wire(self) -> JsonObj:
         outputs = [ref.to_wire() for ref in parse_output(self.output)]
         # Dash expects one dict for a single-output callback, a list otherwise.
-        wire_outputs = cast(JsonValue, outputs[0] if len(outputs) == 1 else outputs)
+        wire_outputs = cast("JsonValue", outputs[0] if len(outputs) == 1 else outputs)
         return {
             "output": self.output,
             "outputs": wire_outputs,

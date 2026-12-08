@@ -2,6 +2,6 @@
 
 import sys
 
-from .server import main
+from dash_interaction_json.daemon.server import main
 
 sys.exit(main())

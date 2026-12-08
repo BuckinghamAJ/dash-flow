@@ -2,6 +2,6 @@
 
 import sys
 
-from .cli import main
+from dash_interaction_json.cli import main
 
 sys.exit(main())

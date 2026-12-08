@@ -20,7 +20,7 @@ def run(*argv: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-@pytest.fixture()
+@pytest.fixture
 def daemon_up(tmp_path, monkeypatch) -> Iterator[None]:
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     assert cli.main(["serve", "--app", APP]) == 0
@@ -69,7 +69,8 @@ class TestAutoAttach:
     def test_without_daemon_notices_and_runs_in_process(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
         code, out = run_dij("snapshot", "--path", "/counter", "--app", APP)
-        assert code == 0 and '"counter-btn"' in out
+        assert code == 0
+        assert '"counter-btn"' in out
         assert "no daemon" in capsys.readouterr().err
 
 
@@ -104,7 +105,8 @@ class TestErrors:
 
     def test_callback_error_is_reported_and_daemon_survives(self, daemon_up):
         code, out = run("invoke", "--output", "no-such-output", "--app", APP)
-        assert code == 1 and "no callback found" in out
+        assert code == 1
+        assert "no callback found" in out
         assert daemon.try_connect(APP) is not None
 
     def test_bad_request_gets_400(self, daemon_up):

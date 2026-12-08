@@ -4,38 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
 
-from . import callbacks as callback_graph
-from . import invoke as invocations
-from . import layout as layout_views
-from . import load
-from .daemon.protocol import DaemonConnection, Request
-from .daemon.serve import ServeAction
-from .health import has_failures, run_checks
-from .models import JsonObj, JsonValue
-
-
-class Command(StrEnum):
-    PAGES = "pages"
-    SNAPSHOT = "snapshot"
-    CALLBACKS = "callbacks"
-    INVOKE = "invoke"
-    SET = "set"
-    EXPLORE = "explore"
-    HEALTH = "health"
-    SESSION = "session"
-    SERVE = "serve"
-
-
-class _Args(Protocol):
-    app: str | None
-    url: str | None
-    command: Command
+from dash_interaction_json import commands, daemon, load
+from dash_interaction_json.config import Config
+from dash_interaction_json.daemon.protocol import (
+    Command,
+    DaemonConnection,
+    Request,
+    SessionAction,
+)
+from dash_interaction_json.daemon.serve import ServeAction
+from dash_interaction_json.errors import DaemonError, ParseError
+from dash_interaction_json.models import JsonObj, JsonValue
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -172,20 +154,25 @@ def _add_serve_parser(sub: argparse._SubParsersAction, common: argparse.Argument
 def _dispatch(args: argparse.Namespace) -> int:
     try:
         if args.command is Command.SERVE:
-            from . import daemon
-
-            return daemon.serve(_app_spec(args), action=args.serve_action)
-        result = _run_args(args)
+            return _run_serve(args)
+        outcome = _run_args(args)
     except Exception as error:  # noqa: BLE001 - CLI boundary, report and exit
         print(f"error: {error}", file=sys.stderr)
         return 1
 
-    if isinstance(result, int):
-        return result
-    _print(result)
-    if args.command is Command.HEALTH and isinstance(result, dict) and not result["ok"]:
-        return 1
-    return 0
+    if isinstance(outcome, int):
+        return outcome
+    _print(outcome.payload)
+    return outcome.exit_code
+
+
+def _run_serve(args: argparse.Namespace) -> int:
+    result = daemon.serve(_app_spec(args), action=args.serve_action)
+    if result.stdout is not None:
+        print(result.stdout)
+    if result.stderr is not None:
+        print(result.stderr, file=sys.stderr)
+    return result.exit_code
 
 
 def _app_spec(args: argparse.Namespace) -> str:
@@ -195,105 +182,67 @@ def _app_spec(args: argparse.Namespace) -> str:
     return str(Path("app.py").resolve())
 
 
-def _run_args(args: argparse.Namespace) -> JsonValue | int:
+def _run_args(args: argparse.Namespace) -> commands.CommandOutcome | int:
     """Auto-attach to the app's daemon; otherwise run in-process as before."""
-    url = getattr(args, "url", None) or os.environ.get("DIJ_URL")
+    request = _request_from_args(args)
+    url = getattr(args, "url", None) or Config.from_env().url
     if url:
         if getattr(args, "app", None):
-            raise RuntimeError("pass either --app or --url, not both")
-        return _run(load.attach(url), args)
-    conn = _daemon_connection(args)
+            raise ParseError("pass either --app or --url, not both")
+        return commands.execute(load.attach(url), request)
+    conn = daemon.try_connect(_app_spec(args))
     if conn is not None:
-        return _run_via_daemon(conn, args)
+        return _run_via_daemon(conn, request, getattr(args, "app", None))
     if args.command is Command.SESSION:
-        raise RuntimeError("session needs a running daemon; start one with `dij serve`")
+        raise DaemonError("session needs a running daemon; start one with `dij serve`")
     spec = _app_spec(args)
     print(
         f"dij: no daemon for {spec}; running in-process (dij serve to start one)",
         file=sys.stderr,
     )
-    return _run(load.session(getattr(args, "app", None)), args)
+    return commands.execute(load.session(getattr(args, "app", None)), request)
 
 
-def _daemon_connection(args: argparse.Namespace) -> DaemonConnection | None:
-    from . import daemon
-
-    return daemon.try_connect(_app_spec(args))
-
-
-def _run_via_daemon(conn: DaemonConnection, args: argparse.Namespace) -> JsonValue | int:
+def _run_via_daemon(
+    conn: DaemonConnection, request: Request, app_arg: str | None
+) -> commands.CommandOutcome | int:
     try:
-        response = conn.call(_request_from_args(args))
+        response = conn.call(request)
     except ConnectionError:
         print("dij: daemon lost; running in-process for this call", file=sys.stderr)
-        return _run(load.session(getattr(args, "app", None)), args)
+        return commands.execute(load.session(app_arg), request)
     if response.error is not None:
         print(f"error: {response.error}", file=sys.stderr)
         return response.exit_code or 1
     if response.reloaded:
         print("dij: app source changed; daemon reloaded and reset the session", file=sys.stderr)
-    return response.result
+    return commands.CommandOutcome(payload=response.result, exit_code=response.exit_code)
 
 
 def _request_from_args(args: argparse.Namespace) -> Request:
-    from . import daemon
-
     match args.command:
         case Command.SNAPSHOT:
-            return daemon.Request(
-                command=daemon.Command.SNAPSHOT,
+            return Request(
+                command=Command.SNAPSHOT,
                 path=args.path,
                 fmt=args.format,
                 frontend=args.frontend,
             )
         case Command.INVOKE:
-            return daemon.Request(
-                command=daemon.Command.INVOKE,
+            return Request(
+                command=Command.INVOKE,
                 output=args.output,
                 set_specs=tuple(args.set_specs),
             )
         case Command.SET | Command.EXPLORE:
-            return daemon.Request(command=daemon.Command(args.command.value), spec=args.spec)
+            return Request(command=args.command, spec=args.spec)
         case Command.SESSION:
-            return daemon.Request(
-                command=daemon.Command.SESSION,
-                session=daemon.SessionAction(getattr(args, "session_action", "show")),
+            return Request(
+                command=Command.SESSION,
+                session=SessionAction(getattr(args, "session_action", "show")),
             )
         case _:
-            return daemon.Request(command=daemon.Command(args.command.value))
-
-
-def _run(app_session: load.AppSession, args: argparse.Namespace) -> JsonValue | int:
-    match args.command:
-        case Command.PAGES:
-            return [page.path for page in app_session.pages()]
-        case Command.SNAPSHOT:
-            tree = layout_views.fill_defaults(
-                app_session.page_layout(args.path), app_session.dependencies()
-            )
-            view = layout_views.snapshot(
-                tree, app_session.dependencies(), args.format, frontend=args.frontend
-            )
-            if isinstance(view, layout_views.NodeView):
-                return view.to_json()
-            return [row.to_json() for row in view]
-        case Command.CALLBACKS:
-            return [summary.to_json() for summary in callback_graph.callback_map(app_session)]
-        case Command.INVOKE:
-            settings = invocations.parse_set_specs(args.set_specs)
-            return invocations.invoke(app_session, args.output, settings).outputs
-        case Command.SET:
-            return invocations.apply_set(app_session, args.spec).to_json()
-        case Command.EXPLORE:
-            return [result.to_json() for result in invocations.explore(app_session, args.spec)]
-        case Command.HEALTH:
-            checks = run_checks(app_session)
-            return {
-                "ok": not has_failures(checks),
-                "checks": [check.to_json() for check in checks],
-            }
-        case Command.SESSION:
-            raise RuntimeError("session needs a running daemon; start one with `dij serve`")
+            return Request(command=args.command)
 
 
 def _print(value: JsonValue | JsonObj) -> None:

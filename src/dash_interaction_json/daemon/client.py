@@ -6,9 +6,8 @@ from dataclasses import dataclass
 from urllib import error as url_error
 from urllib import request as url_request
 
-from ..load import HttpResult
-from .discovery import state_path
-from .protocol import (
+from dash_interaction_json.daemon.discovery import state_path
+from dash_interaction_json.daemon.protocol import (
     CALL_TIMEOUT,
     Command,
     DaemonConnection,
@@ -16,6 +15,8 @@ from .protocol import (
     Request,
     Response,
 )
+from dash_interaction_json.errors import DaemonError
+from dash_interaction_json.load import HttpResult
 
 PING_TIMEOUT = 0.5
 
@@ -30,7 +31,7 @@ class HttpDaemonConnection:
         raw = self.post(request.model_dump_json().encode(), timeout=timeout)
         if raw.status_code != 200:
             detail = raw.data.decode(errors="replace")[:300]
-            raise RuntimeError(f"daemon returned {raw.status_code}: {detail}")
+            raise DaemonError(f"daemon returned {raw.status_code}: {detail}")
         return Response.model_validate_json(raw.data)
 
     def post(self, data: bytes, *, timeout: float = CALL_TIMEOUT) -> HttpResult:

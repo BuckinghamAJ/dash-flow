@@ -9,12 +9,14 @@ import socket
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
-from ..load import load_app
-from .client import try_connect
-from .discovery import state_path
-from .protocol import Command, DaemonConnection, Request
+from dash_interaction_json.daemon.client import try_connect
+from dash_interaction_json.daemon.discovery import log_path, state_path
+from dash_interaction_json.daemon.protocol import Command, DaemonConnection, Request
+from dash_interaction_json.load import load_app
 
 
 class ServeAction(StrEnum):
@@ -23,7 +25,16 @@ class ServeAction(StrEnum):
     STOP = "stop"
 
 
-def serve(app_spec: str, *, action: ServeAction) -> int:
+@dataclass(frozen=True, slots=True)
+class ServeResult:
+    """Structured outcome of `dij serve`, formatted and printed by the CLI."""
+
+    exit_code: int
+    stdout: str | None = None
+    stderr: str | None = None
+
+
+def serve(app_spec: str, *, action: ServeAction) -> ServeResult:
     match action:
         case ServeAction.STOP:
             return _stop(app_spec)
@@ -33,38 +44,50 @@ def serve(app_spec: str, *, action: ServeAction) -> int:
             return _start(app_spec)
 
 
-def _start(app_spec: str) -> int:
+def _start(app_spec: str) -> ServeResult:
     if (conn := try_connect(app_spec)) is not None:
         info = conn.info
-        print(
-            f"dij serve already running (pid {info.pid}, "
-            f"since {info.started_at:%Y-%m-%d %H:%M:%S}, port {info.port})"
+        return ServeResult(
+            exit_code=0,
+            stdout=(
+                f"dij serve already running (pid {info.pid}, "
+                f"since {info.started_at:%Y-%m-%d %H:%M:%S}, port {info.port})"
+            ),
         )
-        return 0
     load_app(app_spec)  # fail fast with the same error message as today
+    daemon_log = log_path(app_spec)
     listener = socket.create_server(("127.0.0.1", 0))
     try:
-        child = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "dash_interaction_json.daemon",
-                "--app-spec",
-                app_spec,
-                "--fd",
-                str(listener.fileno()),
-            ],
-            pass_fds=(listener.fileno(),),
-            start_new_session=True,
-            stderr=subprocess.PIPE,
-        )
+        # Redirect child stderr to a log file rather than PIPE so a detached
+        # daemon never deadlocks when the pipe buffer fills.
+        with daemon_log.open("wb") as log_file:
+            child = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "dash_interaction_json.daemon",
+                    "--app-spec",
+                    app_spec,
+                    "--fd",
+                    str(listener.fileno()),
+                ],
+                pass_fds=(listener.fileno(),),
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=log_file,
+            )
     finally:
         listener.close()  # the child holds its inherited copy
     conn = _wait_for_ping(app_spec, child)
     if conn is None:
-        return 1
-    print(f"dij serve started (pid {conn.info.pid}) — commands now auto-attach")
-    return 0
+        return ServeResult(
+            exit_code=1,
+            stderr=f"error: daemon did not start: {_tail_log(daemon_log)}",
+        )
+    return ServeResult(
+        exit_code=0,
+        stdout=f"dij serve started (pid {conn.info.pid})",
+    )
 
 
 def _wait_for_ping(app_spec: str, child: subprocess.Popen[bytes]) -> DaemonConnection | None:
@@ -79,29 +102,29 @@ def _wait_for_ping(app_spec: str, child: subprocess.Popen[bytes]) -> DaemonConne
         time.sleep(0.05)
     _terminate(child)
     state_path(app_spec).unlink(missing_ok=True)
-    print(f"error: daemon did not start: {_child_error(child)}", file=sys.stderr)
     return None
 
 
 def _terminate(child: subprocess.Popen[bytes]) -> None:
     child.terminate()
     try:
-        child.communicate(timeout=2)
+        child.wait(timeout=2)
     except subprocess.TimeoutExpired:
         child.kill()
-        child.communicate()
+        child.wait()
 
 
-def _child_error(child: subprocess.Popen[bytes]) -> str:
-    _, err = child.communicate()
-    return (err or b"").decode(errors="replace").strip()[-500:]
+def _tail_log(path: Path) -> str:
+    try:
+        return path.read_bytes().decode(errors="replace").strip()[-500:]
+    except OSError:
+        return ""
 
 
-def _stop(app_spec: str) -> int:
+def _stop(app_spec: str) -> ServeResult:
     conn = try_connect(app_spec)
     if conn is None:
-        print("dij serve is not running", file=sys.stderr)
-        return 1
+        return ServeResult(exit_code=1, stderr="dij serve is not running")
     try:
         conn.call(Request(command=Command.SHUTDOWN), timeout=2.0)
     except ConnectionError:
@@ -110,14 +133,11 @@ def _stop(app_spec: str) -> int:
     while state_path(app_spec).exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     state_path(app_spec).unlink(missing_ok=True)
-    print("dij serve stopped")
-    return 0
+    return ServeResult(exit_code=0, stdout="dij serve stopped")
 
 
-def _status(app_spec: str) -> int:
+def _status(app_spec: str) -> ServeResult:
     conn = try_connect(app_spec)
     if conn is None:
-        print(json.dumps({"running": False}))
-        return 1
-    print(conn.info.model_dump_json())
-    return 0
+        return ServeResult(exit_code=1, stdout=json.dumps({"running": False}))
+    return ServeResult(exit_code=0, stdout=conn.info.model_dump_json())

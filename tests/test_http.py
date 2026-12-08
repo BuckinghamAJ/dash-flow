@@ -19,7 +19,7 @@ def run_dij_with_errors(*argv: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-@pytest.fixture()
+@pytest.fixture
 def server_url() -> Iterator[str]:
     from examples.app import app
 

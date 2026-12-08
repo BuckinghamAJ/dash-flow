@@ -6,13 +6,14 @@ CLI exits 1, so an agent can treat `dij health` as a gate.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import chain
 
-from .layout import component_props
-from .load import AppSession
-from .models import CallbackSpec, Children, JsonObj, iter_nodes
+from dash_interaction_json.errors import DijError
+from dash_interaction_json.load import AppSession
+from dash_interaction_json.models import CallbackSpec, Children, JsonObj, iter_nodes
 
 
 class CheckStatus(StrEnum):
@@ -45,9 +46,10 @@ class PageLayouts:
 def run_checks(session: AppSession) -> tuple[Check, ...]:
     pages = _load_pages(session)
     deps = session.dependencies()
-    ids = _page_ids(session, pages)
-    props = component_props(session)
-    checks = (
+    trees = list(pages.loaded.values()) if pages.loaded else [session.raw_layout()]
+    ids = _tree_ids(trees)
+    props = _props_from_trees(trees)
+    return (
         _check_layout(session),
         _check_pages(pages),
         _check_references(deps, ids),
@@ -55,7 +57,6 @@ def run_checks(session: AppSession) -> tuple[Check, ...]:
         _check_input_values(deps, props),
         _check_runnable(deps),
     )
-    return checks
 
 
 def has_failures(checks: tuple[Check, ...] | list[Check]) -> bool:
@@ -69,7 +70,7 @@ def _load_pages(session: AppSession) -> PageLayouts:
     for page in session.pages():
         try:
             loaded[page.path] = session.page_layout(page.path)
-        except RuntimeError as error:
+        except DijError as error:
             failed[page.path] = str(error)
     return PageLayouts(loaded=loaded, failed=failed)
 
@@ -91,12 +92,21 @@ def _check_pages(pages: PageLayouts) -> Check:
     return Check(CheckStatus.OK, f"{len(pages.loaded)} pages load: {', '.join(pages.loaded)}")
 
 
-def _page_ids(session: AppSession, pages: PageLayouts) -> frozenset[str]:
-    """Every component id any page shows (or the shell, for single-page apps)."""
-    trees = pages.loaded.values() if pages.loaded else [session.raw_layout()]
+def _tree_ids(trees: Iterable[Children]) -> frozenset[str]:
+    """Every component id present in the loaded trees."""
     return frozenset(
         node.id for tree in trees for node in iter_nodes(tree) if isinstance(node.id, str)
     )
+
+
+def _props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
+    """id -> props for every component across the already-loaded trees."""
+    props_by_id: dict[str, JsonObj] = {}
+    for tree in trees:
+        for node in iter_nodes(tree):
+            if isinstance(node.id, str) and node.id not in props_by_id:
+                props_by_id[node.id] = node.props
+    return props_by_id
 
 
 def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
@@ -147,7 +157,7 @@ def _duplicate_ids(tree: Children) -> frozenset[str]:
     return frozenset(dupes)
 
 
-def _check_input_values(deps: list[CallbackSpec], props: dict[str, JsonObj]) -> Check:
+def _check_input_values(deps: list[CallbackSpec], props: Mapping[str, JsonObj]) -> Check:
     """Inputs should have a knowable starting value in the layout."""
     unclear = sorted(
         f"{ref.id}.{ref.prop}"

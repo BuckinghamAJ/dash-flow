@@ -11,18 +11,27 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import logging
 import sys
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import Protocol, cast
 
 import dash
 from flask.testing import FlaskClient
 from werkzeug.test import TestResponse
 
-from .models import (
+from dash_interaction_json.errors import (
+    AppLoadError,
+    CallbackNotFoundError,
+    DijError,
+    ParseError,
+    TransportError,
+)
+from dash_interaction_json.models import (
     CallbackBody,
     CallbackResponse,
     CallbackSpec,
@@ -35,6 +44,8 @@ from .models import (
     iter_nodes,
     parse_tree,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +68,7 @@ class Transport(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class _TestTransport:
+class InProcessTransport:
     """In-process: the app's own Flask test client."""
 
     client: FlaskClient
@@ -99,12 +110,12 @@ class _HttpTransport:
         except urllib.error.HTTPError as error:
             return HttpResult(error.code, error.read())
         except urllib.error.URLError as error:
-            raise RuntimeError(f"cannot reach {self.base_url}: {error.reason}") from error
+            raise TransportError(f"cannot reach {self.base_url}: {error.reason}") from error
 
 
 def _check(resp: HttpResult, what: str) -> HttpResult:
     if resp.status_code != 200:
-        raise RuntimeError(f"{what} failed ({resp.status_code}): {_server_error(resp)}")
+        raise TransportError(f"{what} failed ({resp.status_code}): {_server_error(resp)}")
     return resp
 
 
@@ -122,7 +133,7 @@ def _server_error(resp: HttpResult) -> str:
     return resp.data.decode(errors="replace")[:500]
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class AppSession:
     """A Dash app plus everything needed to query it.
 
@@ -145,7 +156,7 @@ class AppSession:
         ).get_json()
         tree = parse_tree(raw)
         if not isinstance(tree, ComponentNode):
-            raise RuntimeError("layout is not a single component")
+            raise ParseError("layout is not a single component")
         return tree
 
     def call_callback(self, body: CallbackBody) -> CallbackResponse:
@@ -153,16 +164,16 @@ class AppSession:
         resp = self.client.post("/_dash-update-component", body.to_wire())
         if resp.status_code != 200:
             detail = _server_error(resp)
-            raise RuntimeError(f"callback {body.output} failed ({resp.status_code}): {detail}")
+            raise TransportError(f"callback {body.output} failed ({resp.status_code}): {detail}")
         payload = resp.get_json()
         if not isinstance(payload, dict):
-            raise RuntimeError(f"callback {body.output} returned no JSON object")
+            raise ParseError(f"callback {body.output} returned no JSON object")
         return CallbackResponse.model_validate(payload)
 
     def pages(self) -> list[PageInfo]:
         """Registered pages (dash.page_registry), sorted by path."""
         if self.app is None:
-            raise RuntimeError(
+            raise AppLoadError(
                 "page listing needs the app imported in-process (--app); "
                 "a running server does not expose its page registry"
             )
@@ -187,13 +198,13 @@ class AppSession:
             for dep in deps:
                 if "_pages_content" in dep.output:
                     return dep
-            raise RuntimeError("no pages callback: this is not a multi-page app")
+            raise CallbackNotFoundError("no pages callback: this is not a multi-page app")
         matches = [dep for dep in deps if output in dep.output]
         if not matches:
-            raise RuntimeError(f"no callback found for output {output!r}")
+            raise CallbackNotFoundError(f"no callback found for output {output!r}")
         if len(matches) > 1:
             names = ", ".join(dep.output for dep in matches)
-            raise RuntimeError(f"output {output!r} is ambiguous: {names}")
+            raise CallbackNotFoundError(f"output {output!r} is ambiguous: {names}")
         return matches[0]
 
     def all_page_paths(self) -> list[str]:
@@ -204,15 +215,19 @@ class AppSession:
         """
         if self.app is not None:
             return [page.path for page in self.pages()]
-        seen: set[str] = set()
+        seen: set[str] = {"/"}
         queue = ["/"]
         found: list[str] = []
         while queue:
             path = queue.pop(0)
-            try:
+            if path == "/":
                 tree = self.page_layout(path)
-            except RuntimeError:
-                continue
+            else:
+                try:
+                    tree = self.page_layout(path)
+                except DijError as error:
+                    logger.warning("skipping unreachable page %s: %s", path, error)
+                    continue
             found.append(path)
             for node in iter_nodes(tree):
                 href = node.props.get("href")
@@ -230,7 +245,7 @@ class AppSession:
         single-page apps."""
         try:
             nav = self.find_callback()
-        except RuntimeError:
+        except CallbackNotFoundError:
             return self.raw_layout(path)
 
         inputs = (
@@ -251,7 +266,7 @@ class AppSession:
 
 def _as_list(raw: JsonValue) -> list[JsonValue]:
     if not isinstance(raw, list):
-        raise RuntimeError("expected a JSON list")
+        raise ParseError("expected a JSON list")
     return raw
 
 
@@ -266,7 +281,7 @@ def load_app(spec: str | None = None) -> dash.Dash:
         spec, _, variable = spec.rpartition(":")
     if not spec:
         if not Path("app.py").is_file():
-            raise RuntimeError(
+            raise AppLoadError(
                 "no app.py in the current folder; pass --app MODULE:VAR, "
                 "e.g. --app examples.app:app"
             )
@@ -275,14 +290,14 @@ def load_app(spec: str | None = None) -> dash.Dash:
     module = _import_spec(spec)
     obj = getattr(module, variable, None)
     if not isinstance(obj, dash.Dash):
-        raise RuntimeError(
+        raise AppLoadError(
             f"{spec}:{variable} is not a Dash app"
             + ("" if obj is None else f" (got {type(obj).__name__})")
         )
     return obj
 
 
-def _import_spec(spec: str):
+def _import_spec(spec: str) -> ModuleType:
     """Import by module path or by file path (with or without .py)."""
     candidate = Path(spec)
     if candidate.suffix == ".py" or candidate.is_file():
@@ -295,13 +310,15 @@ def _import_spec(spec: str):
     return importlib.import_module(spec)
 
 
-def _import_file(path: Path):
+def _import_file(path: Path) -> ModuleType:
     path = path.resolve()
     module_name = f"dij_user_app_{path.stem}"
-    sys.path.insert(0, str(path.parent))
+    parent = str(path.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
     file_spec = importlib.util.spec_from_file_location(module_name, path)
     if file_spec is None or file_spec.loader is None:
-        raise RuntimeError(f"cannot import {path}")
+        raise AppLoadError(f"cannot import {path}")
     module = importlib.util.module_from_spec(file_spec)
     sys.modules[module_name] = module
     file_spec.loader.exec_module(module)
@@ -311,7 +328,7 @@ def _import_file(path: Path):
 def session(spec: str | None = None) -> AppSession:
     """Load the app spec and return a ready AppSession (in-process)."""
     app = load_app(spec)
-    return AppSession(client=_TestTransport(app.server.test_client()), app=app)
+    return AppSession(client=InProcessTransport(app.server.test_client()), app=app)
 
 
 def attach(url: str) -> AppSession:
