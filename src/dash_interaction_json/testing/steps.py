@@ -32,69 +32,49 @@ class Matcher:
     label: str
 
 
-def matches(predicate: Callable[[JsonValue], bool], label: str) -> Matcher:
-    """Build a Matcher for `expect(...)` or `expect_changed(...)`."""
-    return Matcher(predicate=predicate, label=label)
-
-
-@dataclass(frozen=True, slots=True)
-class _GotoStep:
-    path: str
-    run_initial: bool = True
-
-    def describe(self) -> str:
-        return f"goto({self.path!r})"
-
-    def run(self, current: Flow) -> Flow:
-        return apply_initial(
-            replace(current, path=self.path),
-            description=self.describe(),
-            run_initial=self.run_initial,
-        )
+matches = Matcher
 
 
 def goto(path: str, *, run_initial: bool = True) -> Step:
     """Navigate the flow to `path` and optionally run its initial callbacks."""
-    return _GotoStep(path=path, run_initial=run_initial)
+    desc = f"goto({path!r})"
 
-
-@dataclass(frozen=True, slots=True)
-class _SetPropStep:
-    target: str
-    value: JsonValue
-
-    def describe(self) -> str:
-        return f"set_prop({self.target!r}, {short_repr(self.value)})"
-
-    def run(self, current: Flow) -> Flow:
-        next_flow, summary = _apply_prop_update(current, self.target, self.value)
-        return replace(
-            next_flow,
-            history=(*current.history, StepRecord(self.describe(), summary)),
+    def _run(current: Flow) -> Flow:
+        return apply_initial(
+            replace(current, path=path),
+            description=desc,
+            run_initial=run_initial,
         )
+
+    return _run
 
 
 def set_prop(target: str, value: JsonValue) -> Step:
     """Set `"id.prop"` to `value`, run triggered & cascading callbacks, and record state."""
-    return _SetPropStep(target=target, value=value)
+    desc = f"set_prop({target!r}, {short_repr(value)})"
+
+    def _run(current: Flow) -> Flow:
+        next_flow, summary = _apply_prop_update(current, target, value)
+        return replace(
+            next_flow,
+            history=(*current.history, StepRecord(desc, summary)),
+        )
+
+    return _run
 
 
-@dataclass(frozen=True, slots=True)
-class _ClickStep:
-    component_id: str
-    times: int = 1
+def click(component_id: str, *, times: int = 1) -> Step:
+    """Increment `component_id.n_clicks` by 1 (`times` times), running callbacks per click."""
+    desc = f"click({component_id!r}, times={times})"
+    target = f"{component_id}.n_clicks"
 
-    def describe(self) -> str:
-        return f"click({self.component_id!r}, times={self.times})"
-
-    def run(self, current: Flow) -> Flow:
-        if self.times < 1:
-            raise ParseError(f"click times must be >= 1, got {self.times}")
+    def _run(current: Flow) -> Flow:
+        if times < 1:
+            raise ParseError(f"click times must be >= 1, got {times}")
         next_flow = current
         all_changes: list[OutputChange] = []
         summaries: list[str] = []
-        target = f"{self.component_id}.n_clicks"
-        for _ in range(self.times):
+        for _ in range(times):
             clicks = next_flow.get(target)
             current_clicks = 0 if clicks is None else clicks
             if not isinstance(current_clicks, int) or isinstance(current_clicks, bool):
@@ -105,167 +85,115 @@ class _ClickStep:
         return replace(
             next_flow,
             last_changes=tuple(all_changes),
-            history=(*current.history, StepRecord(self.describe(), "; ".join(summaries))),
+            history=(*current.history, StepRecord(desc, "; ".join(summaries))),
         )
 
-
-def click(component_id: str, *, times: int = 1) -> Step:
-    """Increment `component_id.n_clicks` by 1 (`times` times), running callbacks per click."""
-    return _ClickStep(component_id=component_id, times=times)
-
-
-@dataclass(frozen=True, slots=True)
-class _ResetStep:
-    run_initial: bool = True
-
-    def describe(self) -> str:
-        return "reset()"
-
-    def run(self, current: Flow) -> Flow:
-        cleared = replace(current, state=SessionState(), last_changes=(), last_not_run=())
-        return apply_initial(
-            cleared,
-            description=self.describe(),
-            run_initial=self.run_initial,
-        )
+    return _run
 
 
 def reset(*, run_initial: bool = True) -> Step:
     """Clear remembered session state back to the initial layout on the current page."""
-    return _ResetStep(run_initial=run_initial)
 
+    def _run(current: Flow) -> Flow:
+        cleared = replace(current, state=SessionState(), last_changes=(), last_not_run=())
+        return apply_initial(cleared, description="reset()", run_initial=run_initial)
 
-@dataclass(frozen=True, slots=True)
-class _ExpectStep:
-    target: str
-    expected: JsonValue | Matcher
-
-    def describe(self) -> str:
-        expected_str = (
-            self.expected.label if isinstance(self.expected, Matcher) else short_repr(self.expected)
-        )
-        return f"expect({self.target!r}, {expected_str})"
-
-    def run(self, current: Flow) -> Flow:
-        found, actual = current.resolve(self.target)
-        if not found:
-            current.fail(
-                self.describe(),
-                f"Target {self.target!r} not found on page {current.path!r}",
-            )
-        _check_match(current, self.describe(), actual, self.expected)
-        return current.record(self.describe(), "ok")
+    return _run
 
 
 def expect(target: str, expected: JsonValue | Matcher) -> Step:
     """Assert that `target` (`id.prop` or nested path) matches `expected`."""
-    return _ExpectStep(target=target, expected=expected)
+    expected_str = expected.label if isinstance(expected, Matcher) else short_repr(expected)
+    desc = f"expect({target!r}, {expected_str})"
 
+    def _run(current: Flow) -> Flow:
+        found, actual = current.resolve(target)
+        if not found:
+            current.fail(desc, f"Target {target!r} not found on page {current.path!r}")
+        _check_match(current, desc, actual, expected)
+        return current.record(desc, "ok")
 
-@dataclass(frozen=True, slots=True)
-class _ExpectChangedStep:
-    target: str
-    expected: JsonValue | Matcher | _Unset = _Unset.VALUE
-
-    def describe(self) -> str:
-        if isinstance(self.expected, _Unset):
-            return f"expect_changed({self.target!r})"
-        expected_str = (
-            self.expected.label if isinstance(self.expected, Matcher) else short_repr(self.expected)
-        )
-        return f"expect_changed({self.target!r}, {expected_str})"
-
-    def run(self, current: Flow) -> Flow:
-        _split_id_prop(self.target)
-        last = _last_change_for(current.last_changes, self.target)
-        if last is None:
-            changed_list = ", ".join(f"{c.id}.{c.prop}" for c in current.last_changes if c.changed)
-            current.fail(
-                self.describe(),
-                f"Expected {self.target!r} to change in the last step\n"
-                f"Changed outputs: {changed_list or 'none'}",
-            )
-        if not isinstance(self.expected, _Unset):
-            _check_match(current, self.describe(), last.after, self.expected)
-        return current.record(self.describe(), "ok")
+    return _run
 
 
 def expect_changed(target: str, expected: JsonValue | Matcher | _Unset = _Unset.VALUE) -> Step:
     """Assert that `id.prop` changed during the previous action step."""
-    return _ExpectChangedStep(target=target, expected=expected)
+    if isinstance(expected, _Unset):
+        desc = f"expect_changed({target!r})"
+    else:
+        expected_str = expected.label if isinstance(expected, Matcher) else short_repr(expected)
+        desc = f"expect_changed({target!r}, {expected_str})"
 
-
-@dataclass(frozen=True, slots=True)
-class _ExpectUnchangedStep:
-    target: str
-
-    def describe(self) -> str:
-        return f"expect_unchanged({self.target!r})"
-
-    def run(self, current: Flow) -> Flow:
-        _split_id_prop(self.target)
-        last = _last_change_for(current.last_changes, self.target)
-        if last is not None:
+    def _run(current: Flow) -> Flow:
+        _split_id_prop(target)
+        last = _last_change_for(current.last_changes, target)
+        if last is None:
+            changed_list = ", ".join(f"{c.id}.{c.prop}" for c in current.last_changes if c.changed)
             current.fail(
-                self.describe(),
-                f"Expected {self.target!r} to stay unchanged\n"
-                f"Changed: {last.before!r} -> {last.after!r}",
+                desc,
+                f"Expected {target!r} to change in the last step\n"
+                f"Changed outputs: {changed_list or 'none'}",
             )
-        return current.record(self.describe(), "ok")
+        if not isinstance(expected, _Unset):
+            _check_match(current, desc, last.after, expected)
+        return current.record(desc, "ok")
+
+    return _run
 
 
 def expect_unchanged(target: str) -> Step:
     """Assert that `id.prop` did NOT change during the previous action step."""
-    return _ExpectUnchangedStep(target=target)
+    desc = f"expect_unchanged({target!r})"
 
-
-@dataclass(frozen=True, slots=True)
-class _ExpectPresenceStep:
-    component_id: str
-    present: bool
-
-    def describe(self) -> str:
-        fn = "expect_present" if self.present else "expect_absent"
-        return f"{fn}({self.component_id!r})"
-
-    def run(self, current: Flow) -> Flow:
-        exists = current.has_component(self.component_id)
-        if exists != self.present:
-            verb = "present" if self.present else "absent"
+    def _run(current: Flow) -> Flow:
+        _split_id_prop(target)
+        last = _last_change_for(current.last_changes, target)
+        if last is not None:
             current.fail(
-                self.describe(),
-                f"Expected component {self.component_id!r} to be {verb} on {current.path!r}",
+                desc,
+                f"Expected {target!r} to stay unchanged\n"
+                f"Changed: {last.before!r} -> {last.after!r}",
             )
-        return current.record(self.describe(), "ok")
+        return current.record(desc, "ok")
+
+    return _run
+
+
+def _expect_presence(component_id: str, *, present: bool) -> Step:
+    fn = "expect_present" if present else "expect_absent"
+    desc = f"{fn}({component_id!r})"
+    verb = "present" if present else "absent"
+
+    def _run(current: Flow) -> Flow:
+        if current.has_component(component_id) != present:
+            current.fail(
+                desc, f"Expected component {component_id!r} to be {verb} on {current.path!r}"
+            )
+        return current.record(desc, "ok")
+
+    return _run
 
 
 def expect_present(component_id: str) -> Step:
     """Assert that `component_id` exists on the active page or shell."""
-    return _ExpectPresenceStep(component_id=component_id, present=True)
+    return _expect_presence(component_id, present=True)
 
 
 def expect_absent(component_id: str) -> Step:
     """Assert that `component_id` does not exist on the active page or shell."""
-    return _ExpectPresenceStep(component_id=component_id, present=False)
-
-
-@dataclass(frozen=True, slots=True)
-class _CheckStep:
-    predicate: Callable[[Flow], bool]
-    label: str
-
-    def describe(self) -> str:
-        return f"check({self.label!r})"
-
-    def run(self, current: Flow) -> Flow:
-        if not self.predicate(current):
-            current.fail(self.describe(), f"Predicate failed: {self.label}")
-        return current.record(self.describe(), "ok")
+    return _expect_presence(component_id, present=False)
 
 
 def check(predicate: Callable[[Flow], bool], label: str) -> Step:
     """Assert an arbitrary predicate against the entire Flow."""
-    return _CheckStep(predicate=predicate, label=label)
+    desc = f"check({label!r})"
+
+    def _run(current: Flow) -> Flow:
+        if not predicate(current):
+            current.fail(desc, f"Predicate failed: {label}")
+        return current.record(desc, "ok")
+
+    return _run
 
 
 def _last_change_for(changes: tuple[OutputChange, ...], target: str) -> OutputChange | None:
@@ -285,7 +213,7 @@ def _split_id_prop(target: str) -> tuple[str, str]:
 def _apply_prop_update(current: Flow, target: str, value: JsonValue) -> tuple[Flow, str]:
     id_, prop = _split_id_prop(target)
     setting = InputSetting(id=id_, prop=prop, value=value)
-    result = apply_setting(current.app_session(), setting, cascade=True, path=current.path)
+    result = apply_setting(current.app_session(), setting, path=current.path)
     next_state = current.state.with_output(id_, prop, value)
     for change in result.outputs:
         next_state = next_state.with_output(change.id, change.prop, change.after)

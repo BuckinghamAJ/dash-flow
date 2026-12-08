@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import NoReturn, Protocol
 
@@ -14,13 +15,7 @@ from dash_interaction_json.load import AppSession, attach, from_app, session
 from dash_interaction_json.models import JsonObj, JsonValue
 from dash_interaction_json.state import SessionState, StatefulAppSession
 
-
-class Step(Protocol):
-    """One stage in a piped `Flow` test."""
-
-    def describe(self) -> str: ...
-
-    def run(self, current: Flow) -> Flow: ...
+type Step = Callable[[Flow], Flow]
 
 
 class DijAppFactory(Protocol):
@@ -60,7 +55,7 @@ class Flow:
     history: tuple[StepRecord, ...] = ()
 
     def __or__(self, step: Step) -> Flow:
-        return step.run(self)
+        return step(self)
 
     def app_session(self) -> AppSession:
         return StatefulAppSession(
@@ -90,8 +85,7 @@ class Flow:
 
     def get(self, target: str) -> JsonValue:
         """Read `"id.prop"` or nested `"id.prop.key.0"`, returning None if missing."""
-        _found, value = self.resolve(target)
-        return value
+        return self.resolve(target)[1]
 
     def has_component(self, component_id: str) -> bool:
         """Whether `component_id` is currently mounted on the active page or shell."""
@@ -109,10 +103,12 @@ class Flow:
             *(f"  {line}" for line in detail.splitlines()),
             f"  Page: {self.path}",
             "  Trace:",
+            *(
+                f"    {idx}. {entry.description} -> {entry.summary}"
+                for idx, entry in enumerate(self.history, start=1)
+            ),
+            f"    {step_num}. {step_desc} -> FAILED",
         ]
-        for idx, entry in enumerate(self.history, start=1):
-            lines.append(f"    {idx}. {entry.description} -> {entry.summary}")
-        lines.append(f"    {step_num}. {step_desc} -> FAILED")
         raise FlowAssertionError("\n".join(lines))
 
 
@@ -121,12 +117,8 @@ def _walk_path(value: JsonValue, segments: list[str]) -> tuple[bool, JsonValue]:
     for seg in segments:
         if isinstance(current, dict) and seg in current:
             current = current[seg]
-        elif isinstance(current, list) and seg.isdigit():
-            idx = int(seg)
-            if idx < len(current):
-                current = current[idx]
-            else:
-                return False, None
+        elif isinstance(current, list) and seg.isdigit() and int(seg) < len(current):
+            current = current[int(seg)]
         else:
             return False, None
     return True, current
@@ -135,9 +127,7 @@ def _walk_path(value: JsonValue, segments: list[str]) -> tuple[bool, JsonValue]:
 def short_repr(value: JsonValue, *, limit: int = 60) -> str:
     """Compact repr for trace summaries."""
     text = repr(value)
-    if len(text) <= limit:
-        return text
-    return text[: limit - 3] + "..."
+    return text if len(text) <= limit else f"{text[: limit - 3]}..."
 
 
 def summarize_changes(changes: tuple[OutputChange, ...]) -> str:
@@ -151,14 +141,9 @@ def apply_initial(current: Flow, *, description: str, run_initial: bool) -> Flow
     """Load `current.path` and optionally run `prevent_initial_call=False` callbacks."""
     app_sess = current.app_session()
     app_sess.page_layout(current.path)
-    if not run_initial:
-        return replace(
-            current,
-            last_changes=(),
-            last_not_run=(),
-            history=(*current.history, StepRecord(description, "ok")),
-        )
-    changes, blocked = run_initial_callbacks(app_sess, path=current.path)
+    changes, blocked = (
+        run_initial_callbacks(app_sess, path=current.path) if run_initial else ((), ())
+    )
     next_state = current.state
     for change in changes:
         next_state = next_state.with_output(change.id, change.prop, change.after)
@@ -172,32 +157,27 @@ def apply_initial(current: Flow, *, description: str, run_initial: bool) -> Flow
 
 
 def flow(
-    target: dash.Dash | str | AppSession,
+    target: dash.Dash | str | AppSession | None = None,
     *,
+    url: str | None = None,
     path: str = "/",
     run_initial: bool = True,
 ) -> Flow:
-    """Start an immutable test Flow for an in-process Dash app, module spec, or AppSession."""
-    if isinstance(target, dash.Dash):
-        base = from_app(target)
-        label = repr(target.title or target.config.name)
+    """Start an immutable test Flow for an in-process Dash app, spec, session, or URL."""
+    if url is not None:
+        if target is not None:
+            raise ParseError("pass either target or url to flow, not both")
+        base, label = attach(url), f"url={url!r}"
+    elif target is None:
+        raise ParseError("flow requires an app, module spec, AppSession, or url=")
+    elif isinstance(target, dash.Dash):
+        base, label = from_app(target), repr(target.title or target.config.name)
     elif isinstance(target, str):
-        base = session(target)
-        label = repr(target)
+        base, label = session(target), repr(target)
     else:
-        base = target
-        label = "session"
-    initial = Flow(base_session=base, path=path)
+        base, label = target, "session"
     return apply_initial(
-        initial, description=f"flow({label}, path={path!r})", run_initial=run_initial
-    )
-
-
-def flow_url(url: str, *, path: str = "/", run_initial: bool = True) -> Flow:
-    """Start an immutable test Flow attached to a running Dash HTTP server."""
-    initial = Flow(base_session=attach(url), path=path)
-    return apply_initial(
-        initial,
-        description=f"flow_url({url!r}, path={path!r})",
+        Flow(base_session=base, path=path),
+        description=f"flow({label}, path={path!r})",
         run_initial=run_initial,
     )

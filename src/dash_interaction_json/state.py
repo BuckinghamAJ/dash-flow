@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Protocol, cast
+from typing import cast
 
+from dash_interaction_json.invoke import InputSetting
 from dash_interaction_json.load import AppSession
 from dash_interaction_json.models import (
     Children,
@@ -19,28 +20,12 @@ from dash_interaction_json.models import (
 )
 
 
-class PropSetting(Protocol):
-    """Any typed (id, prop, value) update that can be recorded in SessionState."""
-
-    @property
-    def id(self) -> str: ...
-
-    @property
-    def prop(self) -> str: ...
-
-    @property
-    def value(self) -> JsonValue: ...
-
-
 @dataclass(frozen=True, slots=True)
 class SessionState:
     """What a browser tab holds: the current value of every prop changed or
     returned by a callback, keyed as `"id.prop"`."""
 
     values: Mapping[str, JsonValue] = field(default_factory=dict)
-
-    def get(self, id_: str, prop: str) -> JsonValue | None:
-        return self.values.get(f"{id_}.{prop}")
 
     def props_for(self, id_: str) -> dict[str, JsonValue]:
         prefix = f"{id_}."
@@ -50,10 +35,10 @@ class SessionState:
             if key.startswith(prefix)
         }
 
-    def with_setting(self, setting: PropSetting) -> SessionState:
+    def with_setting(self, setting: InputSetting) -> SessionState:
         return self.with_output(setting.id, setting.prop, setting.value)
 
-    def with_settings(self, settings: Iterable[PropSetting]) -> SessionState:
+    def with_settings(self, settings: Iterable[InputSetting]) -> SessionState:
         state = self
         for setting in settings:
             state = state.with_setting(setting)
@@ -61,9 +46,6 @@ class SessionState:
 
     def with_output(self, id_: str, prop: str, value: JsonValue) -> SessionState:
         return SessionState(values={**self.values, f"{id_}.{prop}": value})
-
-    def reset(self) -> SessionState:
-        return SessionState()
 
 
 def overlay_tree(

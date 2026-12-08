@@ -156,32 +156,22 @@ def _invoke_dep(
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _PropagationEnv:
-    session: AppSession
-    deps: tuple[CallbackSpec, ...]
-    working: dict[str, JsonObj]
-    cascade: bool
-
-
 def apply_setting(
     session: AppSession,
     setting: InputSetting,
     *,
-    cascade: bool = True,
     path: str | None = None,
 ) -> SetResult:
-    """Apply a typed InputSetting, run triggered callbacks (and cascades), report changes."""
+    """Apply a typed InputSetting, run triggered callbacks and cascades, report changes."""
     deps = tuple(session.dependencies())
     if not _deps_for_triggers(deps, ((setting.id, setting.prop),)):
         raise CallbackNotFoundError(f"no callback is triggered by {setting.key}")
 
-    working = {k: dict(v) for k, v in component_props(session, path=path).items()}
+    working = component_props(session, path=path)
     from_value = _old_value(setting.id, setting.prop, working)
     working[setting.id] = {**working.get(setting.id, {}), setting.prop: setting.value}
 
-    env = _PropagationEnv(session=session, deps=deps, working=working, cascade=cascade)
-    changes, blocked = _propagate(env, ((setting.id, setting.prop),))
+    changes, blocked = _propagate(session, deps, working, ((setting.id, setting.prop),))
 
     return SetResult(
         key=setting.key,
@@ -192,20 +182,14 @@ def apply_setting(
     )
 
 
-def apply_set(
-    session: AppSession,
-    spec: str,
-    *,
-    cascade: bool = True,
-    path: str | None = None,
-) -> SetResult:
+def apply_set(session: AppSession, spec: str, *, path: str | None = None) -> SetResult:
     """Change one input and show exactly what changed.
 
     `spec` is "id.prop=value". Runs every callback the change triggers (plus any
-    downstream cascades when `cascade=True`) and reports what changed.
+    downstream cascades) and reports what changed.
     """
     (setting,) = parse_set_specs([spec])
-    return apply_setting(session, setting, cascade=cascade, path=path)
+    return apply_setting(session, setting, path=path)
 
 
 def run_initial_callbacks(
@@ -213,7 +197,7 @@ def run_initial_callbacks(
 ) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
     """Run all `prevent_initial_call=False` callbacks for the active page and cascade."""
     deps = tuple(session.dependencies())
-    working = {k: dict(v) for k, v in component_props(session, path=path).items()}
+    working = component_props(session, path=path)
     initial_deps = [dep for dep in deps if _is_initial_for_page(dep, working)]
     runnable, blocked = runnable_callbacks(initial_deps)
 
@@ -227,8 +211,7 @@ def run_initial_callbacks(
     if not cascade_triggers:
         return tuple(changes), blocked
 
-    env = _PropagationEnv(session=session, deps=deps, working=working, cascade=True)
-    more_changes, more_blocked = _propagate(env, tuple(cascade_triggers))
+    more_changes, more_blocked = _propagate(session, deps, working, tuple(cascade_triggers))
     changes.extend(more_changes)
     return tuple(changes), _dedupe_str((*blocked, *more_blocked))
 
@@ -246,19 +229,17 @@ def _deps_for_triggers(
     deps: tuple[CallbackSpec, ...], triggers: tuple[tuple[str, str], ...]
 ) -> list[CallbackSpec]:
     trigger_set = set(triggers)
-    matched: list[CallbackSpec] = []
-    seen_outputs: set[str] = set()
-    for dep in deps:
-        if dep.output in seen_outputs:
-            continue
-        if any((ref.id, ref.prop) in trigger_set for ref in dep.inputs if isinstance(ref.id, str)):
-            seen_outputs.add(dep.output)
-            matched.append(dep)
-    return matched
+    return [
+        dep
+        for dep in deps
+        if any((ref.id, ref.prop) in trigger_set for ref in dep.inputs if isinstance(ref.id, str))
+    ]
 
 
 def _propagate(
-    env: _PropagationEnv,
+    session: AppSession,
+    deps: tuple[CallbackSpec, ...],
+    working: dict[str, JsonObj],
     initial_triggers: tuple[tuple[str, str], ...],
 ) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
     frontier = initial_triggers
@@ -267,8 +248,7 @@ def _propagate(
     steps = 0
 
     while frontier:
-        triggered = _deps_for_triggers(env.deps, frontier)
-        runnable, blocked = runnable_callbacks(triggered)
+        runnable, blocked = runnable_callbacks(_deps_for_triggers(deps, frontier))
         blocked_all.extend(blocked)
         frontier_set = set(frontier)
         next_frontier: list[tuple[str, str]] = []
@@ -279,14 +259,9 @@ def _propagate(
                     f"cascading callbacks exceeded {MAX_CASCADE_STEPS} steps (last: {dep.output})"
                 )
             changed_ids = _changed_keys_for(dep, frontier_set)
-            dep_changes = _run_and_apply(
-                env.session, dep, env.working, changed_prop_ids=changed_ids
-            )
+            dep_changes = _run_and_apply(session, dep, working, changed_prop_ids=changed_ids)
             changes.extend(dep_changes)
-            if env.cascade:
-                next_frontier.extend((c.id, c.prop) for c in dep_changes)
-        if not env.cascade:
-            break
+            next_frontier.extend((c.id, c.prop) for c in dep_changes)
         frontier = tuple(next_frontier)
 
     return tuple(changes), _dedupe_str(blocked_all)

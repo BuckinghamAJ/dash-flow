@@ -15,6 +15,7 @@ from werkzeug.serving import make_server
 from dash_interaction_json.errors import FlowAssertionError
 from dash_interaction_json.testing import (
     DijAppFactory,
+    Flow,
     check,
     click,
     expect,
@@ -22,7 +23,7 @@ from dash_interaction_json.testing import (
     expect_changed,
     expect_present,
     expect_unchanged,
-    flow_url,
+    flow,
     goto,
     matches,
     reset,
@@ -45,6 +46,12 @@ def test_examples_app_counter_and_immutable_branching(dij_app: DijAppFactory) ->
         == "counter-btn.n_clicks=2, counter-output.children='Clicks: 2'; "
         "counter-btn.n_clicks=3, counter-output.children='Clicks: 3'"
     )
+
+    # Plain functions work directly as pipe steps.
+    def bump_twice(f: Flow) -> Flow:
+        return f | click("counter-btn", times=2)
+
+    base | bump_twice | expect("counter-output.children", "Clicks: 3")
 
     # `base` remains completely unchanged and can branch independently.
     base | expect("counter-output.children", "Clicks: 1")
@@ -122,6 +129,7 @@ def test_dynamic_children_prevent_update_and_check(dij_app: DijAppFactory) -> No
         | expect("result-card.children", "result-1")
     )
 
+
 def test_flow_assertion_error_includes_trace_and_diff(dij_app: DijAppFactory) -> None:
     with pytest.raises(FlowAssertionError) as exc_info:
         (
@@ -167,7 +175,7 @@ def test_flow_works_over_http_attach_mode(dij_app: DijAppFactory, live_examples_
         | expect("counter-output.children", "Clicks: 2")
     )
     (
-        flow_url(live_examples_url, path="/data")
+        flow(url=live_examples_url, path="/data")
         | expect("data-graph.figure.layout.title", "Revenue growth (%)")
         | set_prop("data-dropdown.value", "margin")
         | expect("data-graph.figure.layout.title", "Profit margin (%)")

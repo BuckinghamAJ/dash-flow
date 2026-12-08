@@ -6,7 +6,6 @@ from dash_interaction_json.testing.flow import (
     Step,
     StepRecord,
     flow,
-    flow_url,
 )
 from dash_interaction_json.testing.steps import (
     Matcher,
@@ -37,7 +36,6 @@ __all__ = [
     "expect_present",
     "expect_unchanged",
     "flow",
-    "flow_url",
     "goto",
     "matches",
     "reset",

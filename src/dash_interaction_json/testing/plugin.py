@@ -2,31 +2,36 @@
 
 from __future__ import annotations
 
-import dash
 import pytest
 
-from dash_interaction_json.errors import ParseError
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.testing.flow import DijAppFactory, Flow, flow, flow_url
+from dash_interaction_json.testing.flow import DijAppFactory, flow
 
 
 @pytest.fixture
 def dij_app() -> DijAppFactory:
-    """Create a fresh immutable `Flow` for testing a Dash app in pytest."""
+    """Return a factory that starts an immutable `Flow` for testing a Dash app.
 
-    def _start(
-        target: dash.Dash | str | AppSession | None = None,
-        *,
-        url: str | None = None,
-        path: str = "/",
-        run_initial: bool = True,
-    ) -> Flow:
-        if url is not None:
-            if target is not None:
-                raise ParseError("pass either target or url to dij_app, not both")
-            return flow_url(url, path=path, run_initial=run_initial)
-        if target is None:
-            raise ParseError("dij_app requires an app, module spec, AppSession, or url=")
-        return flow(target, path=path, run_initial=run_initial)
+    Call with one target (either positional `target` or keyword `url`):
+        - `dij_app(app)` — in-process `dash.Dash` instance
+        - `dij_app("pkg.module:app")` — module spec (or `"path/to/app.py:app"`)
+        - `dij_app(app_session)` — existing `AppSession`
+        - `dij_app(url="http://localhost:8050")` — running Dash server over HTTP
 
-    return _start
+    Options:
+        - `path="/"` — initial page path to load
+        - `run_initial=True` — run `prevent_initial_call=False` callbacks on mount
+
+    Pipe steps from `dash_interaction_json.testing` with `|`:
+        Actions: `goto`, `set_prop`, `click`, `reset` (or any `Flow -> Flow` fn)
+        Asserts: `expect`, `expect_changed`, `expect_unchanged`,
+                 `expect_present`, `expect_absent`, `matches`, `check`
+
+    Example:
+        from dash_interaction_json.testing import click, expect, goto
+
+        def test_counter(dij_app):
+            base = dij_app("examples.app:app") | goto("/counter") | click("counter-btn")
+            base | click("counter-btn") | expect("counter-output.children", "Clicks: 2")
+            base | expect("counter-output.children", "Clicks: 1")  # immutable branching
+    """
+    return flow

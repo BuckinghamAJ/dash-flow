@@ -12,9 +12,9 @@ import dash
 
 from dash_interaction_json.daemon.protocol import DaemonInfo
 from dash_interaction_json.load import AppSession, Transport
-from dash_interaction_json.state import SessionState, StatefulAppSession, overlay_tree
+from dash_interaction_json.state import SessionState, StatefulAppSession
 
-__all__ = ["DaemonState", "SessionState", "StatefulAppSession", "overlay_tree"]
+__all__ = ["DaemonState", "SessionState"]
 
 
 @dataclass(slots=True)
