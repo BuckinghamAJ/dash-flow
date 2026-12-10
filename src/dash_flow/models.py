@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import chain
 from typing import NewType, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from dash_flow.errors import ParseError
 
@@ -66,7 +67,7 @@ def parse_component(raw: JsonObj) -> ComponentNode:
     typed_id: ComponentId | WildcardId | None = (
         ComponentId(component_id) if isinstance(component_id, str) else component_id
     )
-    return ComponentNode(
+    return ComponentNode.model_construct(
         type=component_type,
         namespace=namespace,
         id=typed_id,
@@ -77,13 +78,15 @@ def parse_component(raw: JsonObj) -> ComponentNode:
 
 def iter_nodes(tree: Children) -> Iterator[ComponentNode]:
     """Every ComponentNode in a tree, depth-first."""
-    if isinstance(tree, ComponentNode):
-        yield tree
-        yield from iter_nodes(tree.children)
-        return
-    if isinstance(tree, list):
-        for child in tree:
-            yield from iter_nodes(child)
+    stack: list[Children] = [tree]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, ComponentNode):
+            yield current
+            if current.children is not None:
+                stack.append(current.children)
+        elif isinstance(current, list):
+            stack.extend(reversed(current))
 
 
 class OutputRef(BaseModel):
@@ -137,6 +140,17 @@ class CallbackSpec(BaseModel):
     state: list[PropRef]
     clientside: bool = False
     prevent_initial_call: bool = False
+    _outputs: tuple[OutputRef, ...] = PrivateAttr(default=())
+    _pattern_matching: bool = PrivateAttr(default=False)
+
+    def model_post_init(self, _context: object, /) -> None:
+        # Internal precomputation cache on frozen model to avoid reparsing output strings.
+        object.__setattr__(self, "_outputs", _parse_output_tuple(self.output))
+        object.__setattr__(
+            self,
+            "_pattern_matching",
+            any(not isinstance(ref.id, str) for ref in chain(self.inputs, self.state)),
+        )
 
     @model_validator(mode="before")
     @classmethod
@@ -146,12 +160,16 @@ class CallbackSpec(BaseModel):
         return data
 
     @property
+    def output_refs(self) -> tuple[OutputRef, ...]:
+        return self._outputs
+
+    @property
     def outputs(self) -> list[OutputRef]:
-        return parse_output(self.output)
+        return list(self._outputs)
 
     @property
     def pattern_matching(self) -> bool:
-        return any(not isinstance(ref.id, str) for ref in chain(self.inputs, self.state))
+        return self._pattern_matching
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +182,7 @@ class CallbackBody:
     changed_prop_ids: tuple[str, ...]
 
     def to_wire(self) -> JsonObj:
-        outputs = [ref.to_wire() for ref in parse_output(self.output)]
+        outputs = [ref.to_wire() for ref in _parse_output_tuple(self.output)]
         # Dash expects one dict for a single-output callback, a list otherwise.
         wire_outputs = cast("JsonValue", outputs[0] if len(outputs) == 1 else outputs)
         return {
@@ -202,21 +220,28 @@ class PageInfo:
     title: str | None
 
 
+@lru_cache(maxsize=512)
+def _parse_output_tuple(output: str) -> tuple[OutputRef, ...]:
+    refs: list[OutputRef] = []
+    # Splitting on ".." leaves a stray leading dot on segments that follow
+    # the three-dot separator.
+    for part in output.split(".."):
+        clean = part.lstrip(".")
+        if not clean:
+            continue
+        id_, _, prop = clean.rpartition(".")
+        clean_prop = (prop or "children").split("@", 1)[0]
+        refs.append(OutputRef.model_construct(id=id_ or clean, prop=clean_prop))
+    return tuple(refs)
+
+
 def parse_output(output: str) -> list[OutputRef]:
     """`"..a.children..b.figure.."` -> [OutputRef(a, children), OutputRef(b, figure)].
 
     Single outputs (`"a.children"`) become a one-element list. Strips any
     `allow_duplicate=True` `@hash` suffix from the property name.
     """
-    # Splitting on ".." leaves a stray leading dot on segments that follow
-    # the three-dot separator.
-    parts = [p for p in (part.lstrip(".") for part in output.split("..")) if p]
-    refs = []
-    for part in parts:
-        id_, _, prop = part.rpartition(".")
-        clean_prop = (prop or "children").split("@", 1)[0]
-        refs.append(OutputRef(id=id_ or part, prop=clean_prop))
-    return refs
+    return list(_parse_output_tuple(output))
 
 
 def component_to_json(node: ComponentNode) -> JsonObj:

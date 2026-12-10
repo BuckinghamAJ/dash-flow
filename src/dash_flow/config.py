@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -12,6 +13,20 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from dash_flow.errors import ConfigError
 
 type ConfigData = dict[str, object]
+type FileKey = tuple[str, int, int, int, int]
+
+_ENV_SPECS: tuple[tuple[str, str], ...] = (
+    ("app", "DASH_FLOW_APP"),
+    ("url", "DASH_FLOW_URL"),
+    ("max_cascade_steps", "DASH_FLOW_MAX_CASCADE_STEPS"),
+    ("http_timeout", "DASH_FLOW_HTTP_TIMEOUT"),
+    ("daemon_startup_timeout", "DASH_FLOW_DAEMON_STARTUP_TIMEOUT"),
+    ("daemon_call_timeout", "DASH_FLOW_DAEMON_CALL_TIMEOUT"),
+    ("quiet", "DASH_FLOW_QUIET"),
+    ("health_strict", "DASH_FLOW_HEALTH_STRICT"),
+    ("compact", "DASH_FLOW_COMPACT"),
+    ("xdg_runtime_dir", "XDG_RUNTIME_DIR"),
+)
 
 
 class Config(BaseModel):
@@ -33,19 +48,35 @@ class Config(BaseModel):
     @classmethod
     def load(cls, *, cwd: Path | None = None) -> Config:
         """Load configuration with precedence: env vars > pyproject.toml > defaults."""
-        merged = _load_pyproject_section(cwd or Path.cwd())
-        if "xdg_runtime_dir" in merged:
-            raise ConfigError("xdg_runtime_dir can only be set via XDG_RUNTIME_DIR")
-        merged.update(_read_env_overrides())
-        try:
-            return cls.model_validate(merged)
-        except ValidationError as error:
-            raise ConfigError(f"invalid dash-flow configuration: {error}") from error
+        pyproject = _find_pyproject((cwd or Path.cwd()).resolve())
+        file_key: FileKey | None = None
+        if pyproject is not None:
+            try:
+                st = pyproject.stat()
+            except OSError as error:
+                raise ConfigError(f"failed to read {pyproject}: {error}") from error
+            file_key = (str(pyproject), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+        env_snapshot = tuple(os.environ.get(env_var) for _, env_var in _ENV_SPECS)
+        return _load_cached(file_key, env_snapshot)
 
     @classmethod
     def from_env(cls) -> Config:
         """Alias for `Config.load()`."""
         return cls.load()
+
+
+@lru_cache(maxsize=32)
+def _load_cached(file_key: FileKey | None, env_snapshot: tuple[str | None, ...]) -> Config:
+    merged = _read_pyproject_section(Path(file_key[0])) if file_key is not None else {}
+    if "xdg_runtime_dir" in merged:
+        raise ConfigError("xdg_runtime_dir can only be set via XDG_RUNTIME_DIR")
+    for (key, _), value in zip(_ENV_SPECS, env_snapshot, strict=True):
+        if value:
+            merged[key] = Path(value) if key == "xdg_runtime_dir" else value
+    try:
+        return Config.model_validate(merged)
+    except ValidationError as error:
+        raise ConfigError(f"invalid dash-flow configuration: {error}") from error
 
 
 def _find_pyproject(start: Path) -> Path | None:
@@ -57,10 +88,7 @@ def _find_pyproject(start: Path) -> Path | None:
     return None
 
 
-def _load_pyproject_section(cwd: Path) -> ConfigData:
-    path = _find_pyproject(cwd)
-    if path is None:
-        return {}
+def _read_pyproject_section(path: Path) -> ConfigData:
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError) as error:
@@ -72,25 +100,3 @@ def _load_pyproject_section(cwd: Path) -> ConfigData:
     if not isinstance(section, dict):
         raise ConfigError(f"[tool.dash-flow] in {path} must be a table")
     return dict(cast("ConfigData", section))
-
-
-def _read_env_overrides() -> ConfigData:
-    overrides: ConfigData = {}
-    _set_str(overrides, "app", "DASH_FLOW_APP")
-    _set_str(overrides, "url", "DASH_FLOW_URL")
-    _set_str(overrides, "max_cascade_steps", "DASH_FLOW_MAX_CASCADE_STEPS")
-    _set_str(overrides, "http_timeout", "DASH_FLOW_HTTP_TIMEOUT")
-    _set_str(overrides, "daemon_startup_timeout", "DASH_FLOW_DAEMON_STARTUP_TIMEOUT")
-    _set_str(overrides, "daemon_call_timeout", "DASH_FLOW_DAEMON_CALL_TIMEOUT")
-    _set_str(overrides, "quiet", "DASH_FLOW_QUIET")
-    _set_str(overrides, "health_strict", "DASH_FLOW_HEALTH_STRICT")
-    _set_str(overrides, "compact", "DASH_FLOW_COMPACT")
-    if raw_runtime := os.environ.get("XDG_RUNTIME_DIR"):
-        overrides["xdg_runtime_dir"] = Path(raw_runtime)
-    return overrides
-
-
-def _set_str(target: ConfigData, key: str, env_var: str) -> None:
-    value = os.environ.get(env_var)
-    if value:
-        target[key] = value

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import importlib
 import os
+import sys
 from pathlib import Path
 from tempfile import gettempdir
 
@@ -13,13 +15,19 @@ from dash_flow.daemon.protocol import DaemonInfo
 from dash_flow.errors import AppLoadError
 
 
+def _user_tag() -> str:
+    if sys.platform == "win32":
+        return getpass.getuser()
+    return str(os.getuid())
+
+
 def state_dir() -> Path:
-    """$XDG_RUNTIME_DIR/dash-flow if set (Linux), else <tempdir>/dash-flow-<uid>."""
+    """$XDG_RUNTIME_DIR/dash-flow if set, else <tempdir>/dash-flow-<user>."""
     runtime = Config.load().xdg_runtime_dir
     base = (
         runtime / "dash-flow"
         if runtime is not None
-        else Path(gettempdir()) / f"dash-flow-{os.getuid()}"
+        else Path(gettempdir()) / f"dash-flow-{_user_tag()}"
     )
     base.mkdir(parents=True, exist_ok=True)
     return base

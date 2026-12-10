@@ -7,7 +7,8 @@ with the callback graph so every component knows what it is wired to.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import Literal, cast
@@ -41,6 +42,8 @@ SKIP_PROPS = frozenset(
 )
 # Style props are hidden unless someone asks for frontend work.
 STYLE_PROPS = frozenset({"style", "className", "class_name"})
+_SKIP_NON_FRONTEND_PROPS = SKIP_PROPS | STYLE_PROPS
+_SCALAR_TYPES = (str, int, float, bool)
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,9 +156,9 @@ class _RoleBuilder:
     updated_by: dict[str, set[str]] = field(default_factory=dict)
     callbacks: set[str] = field(default_factory=set)
     updated_props: set[str] = field(default_factory=set)
-    inputs: set[str] = field(default_factory=set)
-    states: set[str] = field(default_factory=set)
-    outputs: set[str] = field(default_factory=set)
+    is_input: bool = False
+    is_state: bool = False
+    is_output: bool = False
 
     def trigger_on(self, prop: str) -> set[str]:
         return self.triggers.setdefault(prop, set())
@@ -175,40 +178,42 @@ class _RoleBuilder:
             ),
             callbacks=tuple(sorted(self.callbacks)),
             updated_props=tuple(sorted(self.updated_props)),
-            is_input=bool(self.inputs),
-            is_state=bool(self.states),
-            is_output=bool(self.outputs),
+            is_input=self.is_input,
+            is_state=self.is_state,
+            is_output=self.is_output,
         )
 
 
 def roles(deps: list[CallbackSpec]) -> dict[str, RoleInfo]:
     """Map component id -> how callbacks read and write it."""
-    builders: dict[str, _RoleBuilder] = {}
-
-    def builder(id_: str) -> _RoleBuilder:
-        return builders.setdefault(id_, _RoleBuilder())
-
+    builders: defaultdict[str, _RoleBuilder] = defaultdict(_RoleBuilder)
     for dep in deps:
-        reads = chain(
-            ((ref, "inputs") for ref in dep.inputs),
-            ((ref, "states") for ref in dep.state),
-        )
-        for ref, role in reads:
-            if isinstance(ref.id, str):
-                info = builder(ref.id)
-                info.trigger_on(ref.prop).update(out.key for out in dep.outputs)
-                info.callbacks.add(dep.output)
-                (info.inputs if role == "inputs" else info.states).add(ref.prop)
-        for out in dep.outputs:
-            info = builder(out.id)
-            info.updated_from(out.prop).update(
-                ref.key for ref in chain(dep.inputs, dep.state) if isinstance(ref.id, str)
-            )
-            info.callbacks.add(dep.output)
-            info.updated_props.add(out.prop)
-            info.outputs.add(out.prop)
-
+        _record_dep_roles(dep, builders)
     return {id_: info.to_info() for id_, info in builders.items()}
+
+
+def _record_dep_roles(dep: CallbackSpec, builders: defaultdict[str, _RoleBuilder]) -> None:
+    dep_outputs = dep.output_refs
+    out_keys = tuple(out.key for out in dep_outputs)
+    read_keys = tuple(ref.key for ref in chain(dep.inputs, dep.state) if isinstance(ref.id, str))
+    for ref in dep.inputs:
+        if isinstance(ref.id, str):
+            info = builders[ref.id]
+            info.trigger_on(ref.prop).update(out_keys)
+            info.callbacks.add(dep.output)
+            info.is_input = True
+    for ref in dep.state:
+        if isinstance(ref.id, str):
+            info = builders[ref.id]
+            info.trigger_on(ref.prop).update(out_keys)
+            info.callbacks.add(dep.output)
+            info.is_state = True
+    for out in dep_outputs:
+        info = builders[out.id]
+        info.updated_from(out.prop).update(read_keys)
+        info.callbacks.add(dep.output)
+        info.updated_props.add(out.prop)
+        info.is_output = True
 
 
 def snapshot(
@@ -262,7 +267,7 @@ def _view_from_node(
 
 
 def _kept_props(node: ComponentNode, *, frontend: bool) -> JsonObj:
-    skipped = SKIP_PROPS | (set() if frontend else STYLE_PROPS)
+    skipped = SKIP_PROPS if frontend else _SKIP_NON_FRONTEND_PROPS
     kept: JsonObj = {}
     for key, value in node.props.items():
         if key in skipped or value is None:
@@ -276,19 +281,23 @@ def _kept_props(node: ComponentNode, *, frontend: bool) -> JsonObj:
 
 
 def _simplifiable(value: JsonValue) -> bool:
-    if isinstance(value, (str, int, float, bool)):
+    if isinstance(value, _SCALAR_TYPES):
         return True
-    return isinstance(value, list) and all(
-        isinstance(item, (str, int, float, bool)) for item in value
-    )
+    return isinstance(value, list) and all(isinstance(item, _SCALAR_TYPES) for item in value)
 
 
 def _simplify(value: JsonValue) -> JsonValue:
     """Options like [{'label': ..., 'value': 'x'}] become ['x']."""
-    if isinstance(value, list) and value and all(isinstance(item, dict) for item in value):
-        values = [item.get("value", item.get("label")) for item in value if isinstance(item, dict)]
-        if all(item is not None for item in values):
-            return values
+    if isinstance(value, list) and value and isinstance(value[0], dict):
+        values: list[JsonValue] = []
+        for item in value:
+            if not isinstance(item, dict):
+                return value
+            extracted = item.get("value", item.get("label"))
+            if extracted is None:
+                return value
+            values.append(extracted)
+        return values
     return value
 
 
@@ -315,64 +324,85 @@ def fill_defaults(tree: Children, deps: list[CallbackSpec]) -> Children:
     `n_clicks`-style props start at 0; anything else not set in the layout is
     reported by `dash-flow health` instead of being shown.
     """
-    return _fill(tree, _props_read_by_callbacks(deps))
+    wanted = _props_read_by_callbacks(deps)
+    if not wanted:
+        return tree
+    return _fill(tree, wanted)
 
 
 def _props_read_by_callbacks(deps: list[CallbackSpec]) -> dict[str, frozenset[str]]:
     wanted: dict[str, set[str]] = {}
     for dep in deps:
         for ref in chain(dep.inputs, dep.state):
-            if isinstance(ref.id, str):
+            if isinstance(ref.id, str) and ref.prop == "n_clicks":
                 wanted.setdefault(ref.id, set()).add(ref.prop)
     return {id_: frozenset(props) for id_, props in wanted.items()}
 
 
 def _fill(tree: Children, wanted: dict[str, frozenset[str]]) -> Children:
     if isinstance(tree, list):
-        return [_fill(child, wanted) for child in tree]
+        updated = [_fill(child, wanted) for child in tree]
+        if all(new is old for new, old in zip(updated, tree, strict=True)):
+            return tree
+        return updated
     if not isinstance(tree, ComponentNode):
         return tree
     props = tree.props
-    if isinstance(tree.id, str) and tree.id in wanted:
-        missing = {prop: 0 for prop in wanted[tree.id] if prop not in props and prop == "n_clicks"}
-        props = {**props, **missing}
-    return tree.model_copy(update={"props": props, "children": _fill(tree.children, wanted)})
+    props_changed = False
+    if (
+        isinstance(tree.id, str)
+        and tree.id in wanted
+        and "n_clicks" in wanted[tree.id]
+        and "n_clicks" not in props
+    ):
+        props = {**props, "n_clicks": 0}
+        props_changed = True
+    new_children = _fill(tree.children, wanted)
+    if not props_changed and new_children is tree.children:
+        return tree
+    return ComponentNode.model_construct(
+        type=tree.type,
+        namespace=tree.namespace,
+        id=tree.id,
+        props=props,
+        children=new_children,
+    )
 
 
 def props_from_tree(tree: Children) -> dict[str, JsonObj]:
     """id -> props (including serialized children) for every component in a tree."""
+    return props_from_trees((tree,))
+
+
+def props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
+    """id -> props (including serialized children) across multiple component trees."""
     props_by_id: dict[str, JsonObj] = {}
-    for node in iter_nodes(tree):
-        if isinstance(node.id, str) and node.id not in props_by_id:
-            props = dict(node.props)
-            if node.children is not None:
-                props["children"] = children_to_json(node.children)
-            props_by_id[node.id] = props
+    for tree in trees:
+        for node in iter_nodes(tree):
+            if isinstance(node.id, str) and node.id not in props_by_id:
+                props = dict(node.props)
+                if node.children is not None:
+                    props["children"] = children_to_json(node.children)
+                props_by_id[node.id] = props
     return props_by_id
-
-
-def _merge_props(target: dict[str, JsonObj], tree: Children) -> None:
-    for id_, props in props_from_tree(tree).items():
-        target.setdefault(id_, props)
 
 
 def component_props(session: AppSession, *, path: str | None = None) -> dict[str, JsonObj]:
     """id -> props for every component on `path` (or every page when `path` is None)."""
-    props_by_id: dict[str, JsonObj] = {}
+    trees: list[Children] = []
     if path is not None:
-        _merge_props(props_by_id, session.page_layout(path))
+        trees.append(session.page_layout(path))
         if session.is_multi_page():
-            _merge_props(props_by_id, session.raw_layout(path))
-        return props_by_id
+            trees.append(session.raw_layout(path))
+        return props_from_trees(trees)
     for page_path in session.all_page_paths():
         try:
-            tree = session.page_layout(page_path)
+            trees.append(session.page_layout(page_path))
         except DashFlowError:
             continue
-        _merge_props(props_by_id, tree)
     if session.is_multi_page():
-        _merge_props(props_by_id, session.raw_layout("/"))
-    return props_by_id
+        trees.append(session.raw_layout("/"))
+    return props_from_trees(trees)
 
 
 def options_for(id_: str, prop: str, props_by_id: Mapping[str, JsonObj]) -> list[JsonValue]:

@@ -499,47 +499,6 @@ testing = [
 ]
 
 [[package]]
-name = "dash-flow"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "dash" },
-    { name = "pydantic" },
-]
-
-[package.dev-dependencies]
-bench = [
-    { name = "dash", extra = ["testing"] },
-    { name = "matplotlib" },
-    { name = "playwright" },
-    { name = "psutil" },
-]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-    { name = "ty" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "dash", specifier = ">=4.5.2" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-]
-
-[package.metadata.requires-dev]
-bench = [
-    { name = "dash", extras = ["testing"], specifier = ">=4.5.2" },
-    { name = "matplotlib", specifier = ">=3.9.0" },
-    { name = "playwright", specifier = ">=1.50.0" },
-    { name = "psutil", specifier = ">=6.0.0" },
-]
-dev = [
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.17.6" },
-    { name = "ty", specifier = ">=1.1.0" },
-]
-
-[[package]]
 name = "dash-testing-stub"
 version = "0.0.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1650,6 +1609,46 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/79/42/bb4641652e58dedeac2ec51abc1f8cae4fee4ec63899a0999016229a0f2a/pytest-9.2.0.tar.gz", hash = "sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b", size = 1797555, upload-time = "2026-10-27T21:30:20.728Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/39/1f5d8c8877a0fa327db959c19341d4be61660de1ab6b7391f9eb805bcd67/pytest-9.2.0-py3-none-any.whl", hash = "sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588", size = 411776, upload-time = "2026-10-27T21:30:19.131Z" },
+]
+
+[[package]]
+name = "python-dash-flow"
+source = { editable = "." }
+dependencies = [
+    { name = "dash" },
+    { name = "pydantic" },
+]
+
+[package.dev-dependencies]
+bench = [
+    { name = "dash", extra = ["testing"] },
+    { name = "matplotlib" },
+    { name = "playwright" },
+    { name = "psutil" },
+]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+    { name = "ty" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "dash", specifier = ">=3.0.0" },
+    { name = "pydantic", specifier = ">=2.10.0" },
+]
+
+[package.metadata.requires-dev]
+bench = [
+    { name = "dash", extras = ["testing"], specifier = ">=4.5.2" },
+    { name = "matplotlib", specifier = ">=3.9.0" },
+    { name = "playwright", specifier = ">=1.50.0" },
+    { name = "psutil", specifier = ">=6.0.0" },
+]
+dev = [
+    { name = "pytest", specifier = ">=8" },
+    { name = "ruff", specifier = ">=0.17.6" },
+    { name = "ty", specifier = ">=1.1.0" },
 ]
 
 [[package]]

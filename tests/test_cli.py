@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from dash_flow import cli
+from dash_flow import __version__, cli
 
 APP = "examples.app:app"
 SNAPDIR = Path(__file__).parent / "snapshots"
@@ -152,3 +152,10 @@ def test_missing_app_fails_cleanly(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     code, _out = run_cli("pages")
     assert code == 1
+
+
+def test_version_flag_prints_package_version(capsys) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--version"])
+    assert exc_info.value.code == 0
+    assert capsys.readouterr().out.strip() == f"dash-flow {__version__}"

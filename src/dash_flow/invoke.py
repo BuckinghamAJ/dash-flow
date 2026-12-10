@@ -162,14 +162,19 @@ def apply_setting(
     setting: InputSetting,
     *,
     path: str | None = None,
+    props: Mapping[str, JsonObj] | None = None,
 ) -> SetResult:
     """Apply a typed InputSetting, run triggered callbacks and cascades, report changes."""
-    deps = tuple(session.dependencies())
-    is_trigger = bool(_deps_for_triggers(deps, ((setting.id, setting.prop),)))
+    deps = session.dependencies_tuple()
+    is_trigger = any(
+        isinstance(ref.id, str) and ref.id == setting.id and ref.prop == setting.prop
+        for dep in deps
+        for ref in dep.inputs
+    )
     if not is_trigger and not _is_callback_state(deps, setting.id, setting.prop):
         raise CallbackNotFoundError(f"no callback is triggered by {setting.key}")
 
-    working = component_props(session, path=path)
+    working = component_props(session, path=path) if props is None else dict(props)
     from_value = _old_value(setting.id, setting.prop, working)
     working[setting.id] = {**working.get(setting.id, {}), setting.prop: setting.value}
 
@@ -204,11 +209,14 @@ def apply_set(session: AppSession, spec: str, *, path: str | None = None) -> Set
 
 
 def run_initial_callbacks(
-    session: AppSession, *, path: str = "/"
+    session: AppSession,
+    *,
+    path: str = "/",
+    props: Mapping[str, JsonObj] | None = None,
 ) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
     """Run all `prevent_initial_call=False` callbacks for the active page and cascade."""
-    deps = tuple(session.dependencies())
-    working = component_props(session, path=path)
+    deps = session.dependencies_tuple()
+    working = component_props(session, path=path) if props is None else dict(props)
     initial_deps = [dep for dep in deps if _is_initial_for_page(dep, working)]
     runnable, blocked = runnable_callbacks(initial_deps)
 
@@ -244,15 +252,34 @@ def _is_callback_state(deps: tuple[CallbackSpec, ...], id_: str, prop: str) -> b
     )
 
 
-def _deps_for_triggers(
-    deps: tuple[CallbackSpec, ...], triggers: tuple[tuple[str, str], ...]
+type TriggerIndex = dict[tuple[str, str], tuple[tuple[int, CallbackSpec], ...]]
+
+
+def _build_trigger_index(deps: tuple[CallbackSpec, ...]) -> TriggerIndex:
+    buckets: dict[tuple[str, str], list[tuple[int, CallbackSpec]]] = {}
+    for idx, dep in enumerate(deps):
+        seen_keys: set[tuple[str, str]] = set()
+        for ref in dep.inputs:
+            if isinstance(ref.id, str):
+                key = (ref.id, ref.prop)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    buckets.setdefault(key, []).append((idx, dep))
+    return {key: tuple(entries) for key, entries in buckets.items()}
+
+
+def _deps_for_frontier(
+    index: TriggerIndex, frontier: tuple[tuple[str, str], ...]
 ) -> list[CallbackSpec]:
-    trigger_set = set(triggers)
-    return [
-        dep
-        for dep in deps
-        if any((ref.id, ref.prop) in trigger_set for ref in dep.inputs if isinstance(ref.id, str))
-    ]
+    if len(frontier) == 1:
+        return [dep for _, dep in index.get(frontier[0], ())]
+    matched: dict[int, CallbackSpec] = {}
+    for trigger in frontier:
+        for idx, dep in index.get(trigger, ()):
+            matched[idx] = dep
+    if len(matched) <= 1:
+        return list(matched.values())
+    return [dep for _, dep in sorted(matched.items())]
 
 
 def _propagate(
@@ -261,6 +288,7 @@ def _propagate(
     working: dict[str, JsonObj],
     initial_triggers: tuple[tuple[str, str], ...],
 ) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
+    index = _build_trigger_index(deps)
     frontier = initial_triggers
     changes: list[OutputChange] = []
     blocked_all: list[str] = []
@@ -268,7 +296,7 @@ def _propagate(
     max_steps = Config.load().max_cascade_steps
 
     while frontier:
-        runnable, blocked = runnable_callbacks(_deps_for_triggers(deps, frontier))
+        runnable, blocked = runnable_callbacks(_deps_for_frontier(index, frontier))
         blocked_all.extend(blocked)
         frontier_set = set(frontier)
         next_frontier: list[tuple[str, str]] = []
@@ -358,7 +386,7 @@ def _explore_option(
 ) -> ExploreResult:
     settings = (InputSetting(id=criteria.id_, prop=criteria.prop, value=option),)
     outputs: JsonObj = {
-        dep.output: invoke(session, dep.output, settings, props=criteria.props).outputs
+        dep.output: _invoke_dep(session, dep, settings, props=criteria.props).outputs
         for dep in criteria.runnable
     }
     return ExploreResult(
@@ -373,7 +401,7 @@ def triggered_by(session: AppSession, id_: str, prop: str) -> list[CallbackSpec]
     """Every callback that fires when `id.prop` changes."""
     return [
         dep
-        for dep in session.dependencies()
+        for dep in session.dependencies_tuple()
         if any(ref.id == id_ and ref.prop == prop for ref in dep.inputs)
     ]
 
@@ -411,7 +439,7 @@ def _changes_for_response(
     if response.prevented:
         return ()
     changes = []
-    for out in dep.outputs:
+    for out in dep.output_refs:
         entry = response.outputs.get(out.id)
         if not isinstance(entry, dict) or out.prop not in entry:
             continue
@@ -440,7 +468,7 @@ def _value(
         raise CallbackNotRunnableError(f"cannot fill value for pattern-matching ref {ref.key}")
     setting = settings_by_key.get(ref.key)
     value = setting.value if setting else _old_value(ref.id, ref.prop, current)
-    return ref.model_copy(update={"value": value})
+    return PropRef.model_construct(id=ref.id, prop=ref.prop, value=value)
 
 
 def _old_value(id_: str, prop: str, current: Mapping[str, JsonObj]) -> JsonValue:

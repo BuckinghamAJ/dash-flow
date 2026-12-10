@@ -1,7 +1,9 @@
 """The daemon: `dash-flow serve` keeps the app up; commands auto-attach."""
 
+import getpass
 import json
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -11,7 +13,8 @@ import pytest
 from test_cli import APP, assert_golden, run_cli
 
 from dash_flow import cli, daemon
-from dash_flow.daemon import Command, Request, SessionAction
+from dash_flow.daemon import Command, Request, ServeAction, SessionAction
+from dash_flow.daemon import discovery as daemon_discovery
 
 
 def run(*argv: str) -> tuple[int, str]:
@@ -68,6 +71,20 @@ class TestServeLifecycle:
     def test_stop_without_daemon_fails(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
         assert cli.main(["serve", "--stop", "--app", APP]) == 1
+
+    def test_state_dir_falls_back_to_user_on_windows(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(daemon_discovery, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setattr(getpass, "getuser", lambda: "alice")
+        assert daemon_discovery.state_dir() == tmp_path / "dash-flow-alice"
+
+    def test_serve_start_rejects_windows_cleanly(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        result = daemon.serve(APP, action=ServeAction.START)
+        assert result.exit_code == 1
+        assert result.stderr is not None
+        assert "POSIX" in result.stderr
 
 
 class TestAutoAttach:

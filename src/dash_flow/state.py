@@ -13,6 +13,7 @@ from typing import cast
 from dash_flow.invoke import InputSetting
 from dash_flow.load import AppSession
 from dash_flow.models import (
+    CallbackSpec,
     Children,
     ComponentNode,
     JsonValue,
@@ -26,26 +27,49 @@ class SessionState:
     returned by a callback, keyed as `"id.prop"`."""
 
     values: Mapping[str, JsonValue] = field(default_factory=dict)
+    _by_id_cache: dict[str, dict[str, JsonValue]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def props_by_id(self) -> Mapping[str, Mapping[str, JsonValue]]:
+        """Lazily index `"id.prop"` entries by component id for O(1) lookup."""
+        if self._by_id_cache is None:
+            grouped: dict[str, dict[str, JsonValue]] = {}
+            for key, value in self.values.items():
+                id_, sep, prop = key.rpartition(".")
+                if not sep:
+                    continue
+                bucket = grouped.get(id_)
+                if bucket is None:
+                    grouped[id_] = {prop: value}
+                else:
+                    bucket[prop] = value
+            # Internal cache on frozen SessionState; `values` is immutable per instance.
+            object.__setattr__(self, "_by_id_cache", grouped)
+        return cast("dict[str, dict[str, JsonValue]]", self._by_id_cache)
 
     def props_for(self, id_: str) -> dict[str, JsonValue]:
-        prefix = f"{id_}."
-        return {
-            key.removeprefix(prefix): value
-            for key, value in self.values.items()
-            if key.startswith(prefix)
-        }
+        bucket = self.props_by_id().get(id_)
+        return dict(bucket) if bucket is not None else {}
 
     def with_setting(self, setting: InputSetting) -> SessionState:
         return self.with_output(setting.id, setting.prop, setting.value)
 
     def with_settings(self, settings: Iterable[InputSetting]) -> SessionState:
-        state = self
+        merged = dict(self.values)
         for setting in settings:
-            state = state.with_setting(setting)
-        return state
+            merged[f"{setting.id}.{setting.prop}"] = setting.value
+        return SessionState(values=merged)
 
     def with_output(self, id_: str, prop: str, value: JsonValue) -> SessionState:
         return SessionState(values={**self.values, f"{id_}.{prop}": value})
+
+    def with_updates(self, updates: Iterable[tuple[str, str, JsonValue]]) -> SessionState:
+        """Return a new SessionState with multiple `(id, prop, value)` updates applied."""
+        merged = dict(self.values)
+        for id_, prop, value in updates:
+            merged[f"{id_}.{prop}"] = value
+        return SessionState(values=merged)
 
 
 def overlay_tree(
@@ -60,22 +84,74 @@ def overlay_tree(
     parsed into `ComponentNode`s and overlaid recursively so newly mounted
     subtrees are visible to snapshots, props lookups, and later interactions.
     """
+    if not state.values:
+        return tree
+    return _overlay_indexed(tree, state.props_by_id(), seen)
+
+
+def _overlay_indexed(
+    tree: Children,
+    by_id: Mapping[str, Mapping[str, JsonValue]],
+    seen: frozenset[str],
+) -> Children:
     if isinstance(tree, list):
-        return [overlay_tree(item, state, seen=seen) for item in tree]
+        updated = [_overlay_indexed(item, by_id, seen) for item in tree]
+        if all(new is old for new, old in zip(updated, tree, strict=True)):
+            return tree
+        return updated
     if not isinstance(tree, ComponentNode):
         return tree
-    if not isinstance(tree.id, str):
-        return tree.model_copy(update={"children": overlay_tree(tree.children, state, seen=seen)})
-    if tree.id in seen:
-        return tree
-    next_seen = seen | {tree.id}
-    props = state.props_for(tree.id)
-    if "children" in props:
-        children_value = props.pop("children")
-        child = overlay_tree(parse_tree(children_value), state, seen=next_seen)
+    return _overlay_node(tree, by_id, seen)
+
+
+def _overlay_node(
+    node: ComponentNode,
+    by_id: Mapping[str, Mapping[str, JsonValue]],
+    seen: frozenset[str],
+) -> ComponentNode:
+    if not isinstance(node.id, str):
+        child = _overlay_indexed(node.children, by_id, seen)
+        if child is node.children:
+            return node
+        return ComponentNode.model_construct(
+            type=node.type,
+            namespace=node.namespace,
+            id=node.id,
+            props=node.props,
+            children=child,
+        )
+    if node.id in seen:
+        return node
+    next_seen = seen | {node.id}
+    overrides = by_id.get(node.id)
+    if overrides is None:
+        child = _overlay_indexed(node.children, by_id, next_seen)
+        if child is node.children:
+            return node
+        return ComponentNode.model_construct(
+            type=node.type,
+            namespace=node.namespace,
+            id=node.id,
+            props=node.props,
+            children=child,
+        )
+    if "children" in overrides:
+        child = _overlay_indexed(parse_tree(overrides["children"]), by_id, next_seen)
+        new_props = (
+            node.props
+            if len(overrides) == 1
+            else {**node.props, **{k: v for k, v in overrides.items() if k != "children"}}
+        )
     else:
-        child = overlay_tree(tree.children, state, seen=next_seen)
-    return tree.model_copy(update={"props": {**tree.props, **props}, "children": child})
+        child = _overlay_indexed(node.children, by_id, next_seen)
+        new_props = {**node.props, **overrides}
+    return ComponentNode.model_construct(
+        type=node.type,
+        namespace=node.namespace,
+        id=node.id,
+        props=new_props,
+        children=child,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +159,22 @@ class StatefulAppSession(AppSession):
     """AppSession whose layouts already carry remembered SessionState values."""
 
     state: SessionState = field(default_factory=SessionState)
+    base: AppSession | None = None
+
+    def dependencies_tuple(self) -> tuple[CallbackSpec, ...]:
+        if self.base is not None:
+            return self.base.dependencies_tuple()
+        return AppSession.dependencies_tuple(self)
+
+    def find_callback(self, output: str | None = None) -> CallbackSpec:
+        if self.base is not None:
+            return self.base.find_callback(output)
+        return AppSession.find_callback(self, output)
+
+    def is_multi_page(self) -> bool:
+        if self.base is not None:
+            return self.base.is_multi_page()
+        return AppSession.is_multi_page(self)
 
     def raw_layout(self, path: str = "/") -> ComponentNode:
         return cast("ComponentNode", overlay_tree(AppSession.raw_layout(self, path), self.state))

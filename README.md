@@ -47,9 +47,9 @@ Calling Dash callbacks directly in Python misses layout wiring, `State` lookups,
 
 ## Benchmarks
 
-Benchmarked against a 4-page Dash app ([`benchmarks/app/`](benchmarks/app/app.py)) with `dcc.Store` cascades, dynamic `children`, `PreventUpdate`/`no_update`, a 25-SKU filter table, and a 500-point × 3-trace Plotly figure (Linux x86_64, Python 3.12, Dash 4.5.2, Chromium 158):
+Benchmarked against a 4-page Dash app ([`benchmarks/app/`](https://github.com/BuckinghamAJ/dash-flow/blob/main/benchmarks/app/app.py)) with `dcc.Store` cascades, dynamic `children`, `PreventUpdate`/`no_update`, a 25-SKU filter table, and a 500-point × 3-trace Plotly figure (Linux x86_64, Python 3.12, Dash 4.5.2, Chromium 158):
 
-![dash-flow vs Playwright vs Dash Selenium benchmarks](docs/assets/benchmark_headline.png)
+![dash-flow vs Playwright vs Dash Selenium benchmarks](https://raw.githubusercontent.com/BuckinghamAJ/dash-flow/main/docs/assets/benchmark_headline.png)
 
 | Workload | `dash-flow` (in-process) | Playwright (Chromium) | `dash[testing]` (`dash_duo` / Selenium) |
 |---|---|---|---|
@@ -63,21 +63,21 @@ Benchmarked against a 4-page Dash app ([`benchmarks/app/`](benchmarks/app/app.py
 > - **240-test stress run:** Browser runs were capped at 60 tests so the harness stays practical to re-run; extrapolating linearly from the 60-test runs (`~1.45 s/test` Playwright, `~7.04 s/test` `dash_duo`), 240 tests would take ~5.8 min and ~28 min respectively.
 > - **Scope:** `dash-flow` tests server-side callbacks, layout wiring, and state propagation in-process; clientside JS callbacks, computed CSS, and browser-only rendering still require a real browser such as Playwright.
 
-See **[`docs/benchmarks.md`](docs/benchmarks.md)** for full methodology, heavy-load scaling curves, dense-chart & per-page token breakdowns, and reproduction commands (`uv sync --group bench`).
+See **[`docs/benchmarks.md`](https://github.com/BuckinghamAJ/dash-flow/blob/main/docs/benchmarks.md)** for full methodology, heavy-load scaling curves, dense-chart & per-page token breakdowns, and reproduction commands (`uv sync --group bench`).
 
 ---
 
 ## Install & Quick Start
 
-Requires Python 3.12+ (`dash>=4.5.2`, `pydantic>=2.14.4`).
+Requires Python 3.12+ (`dash>=3.0.0`, `pydantic>=2.10.0`).
 
 ```sh
-uv add dash-flow
+uv add python-dash-flow
 # or with pip:
-pip install dash-flow
+pip install python-dash-flow
 ```
 
-Both `dash-flow` and the short alias `dflow` are installed as CLI commands, and the `dash_flow` pytest fixture is automatically registered via the `pytest11` entry point—no `conftest.py` setup required.
+The PyPI distribution is `python-dash-flow`. Once installed, the Python package is imported as `dash_flow`, the pytest fixture is `dash_flow` (automatically registered via the `pytest11` entry point—no `conftest.py` setup required), and both `dash-flow` and the short alias `dflow` are installed as CLI commands.
 
 ### CLI quick start (using the included example app)
 
@@ -128,7 +128,7 @@ def test_data_page_metric_switch(dash_flow: DashFlowFactory) -> None:
 
 ## AI Agent Skill
 
-This repository includes a ready-to-use agent skill at **[`skills/dash-flow/SKILL.md`](skills/dash-flow/SKILL.md)** so coding agents automatically reach for `dash-flow` (`dflow`) instead of launching a browser or Playwright.
+This repository includes a ready-to-use agent skill at **[`skills/dash-flow/SKILL.md`](https://github.com/BuckinghamAJ/dash-flow/blob/main/skills/dash-flow/SKILL.md)** so coding agents automatically reach for `dash-flow` (`dflow`) instead of launching a browser or Playwright.
 
 ---
 
@@ -795,12 +795,13 @@ All expected failures raise typed subclasses of `DashFlowError` from `dash_flow.
 - **Pattern-matching callbacks (`MATCH`, `ALL`, `ALLSMALLER`)**: Wildcard callback IDs are surfaced in `callbacks` notes and skipped in `not_run` / `last_not_run`.
 - **Visual / browser-only behavior**: Computed CSS, responsive layout geometry, and custom browser JS require a real browser; use `dash-flow snapshot --frontend` when you need `style`/`className` props.
 - **Attach mode (`--url`) metadata**: Because a running Dash server does not expose `dash.page_registry`, `dash-flow pages` and `dash-flow health` require `--app`.
+- **Daemon mode OS support**: `dash-flow serve` requires a POSIX system (Linux/macOS); in-process CLI commands, `--url` attach mode, and `dash_flow.testing` work cross-platform.
 
 ---
 
 ## Development & Contributing
 
-Try `dash-flow` against the multi-page example app in [`examples/app.py`](examples/app.py) (`/` home, `/counter`, `/data`):
+Try `dash-flow` against the multi-page example app in [`examples/app.py`](https://github.com/BuckinghamAJ/dash-flow/blob/main/examples/app.py) (`/` home, `/counter`, `/data`):
 
 ```sh
 uv sync

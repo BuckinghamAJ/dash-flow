@@ -15,13 +15,15 @@ import logging
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, cast
 
 import dash
 from flask.testing import FlaskClient
+from pydantic_core import from_json, to_json
 from werkzeug.test import TestResponse
 
 from dash_flow.config import Config
@@ -57,7 +59,7 @@ class HttpResult:
     data: bytes
 
     def get_json(self) -> JsonValue:
-        return cast("JsonValue", json.loads(self.data))
+        return cast("JsonValue", from_json(self.data))
 
 
 class Transport(Protocol):
@@ -78,11 +80,13 @@ class InProcessTransport:
         return _to_result(self.client.get(path))
 
     def post(self, path: str, body: JsonObj) -> HttpResult:
-        return _to_result(self.client.post(path, json=body))
+        return _to_result(
+            self.client.post(path, data=to_json(body), content_type="application/json")
+        )
 
 
 def _to_result(response: TestResponse) -> HttpResult:
-    return HttpResult(response.status_code, bytes(response.get_data()))
+    return HttpResult(response.status_code, response.get_data())
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,7 +103,7 @@ class _HttpTransport:
         return self._request(path)
 
     def post(self, path: str, body: JsonObj) -> HttpResult:
-        return self._request(path, method="POST", data=json.dumps(body).encode())
+        return self._request(path, method="POST", data=to_json(body))
 
     def _request(self, path: str, method: str = "GET", data: bytes | None = None) -> HttpResult:
         headers = {"Content-Type": "application/json"} if data else {}
@@ -145,11 +149,24 @@ class AppSession:
 
     client: Transport
     app: dash.Dash | None = None
+    _deps_cache: tuple[CallbackSpec, ...] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _nav_cache: CallbackSpec | None = field(default=None, init=False, repr=False, compare=False)
+    _nav_checked: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def dependencies_tuple(self) -> tuple[CallbackSpec, ...]:
+        """Cached tuple of registered callbacks (avoids repeated WSGI fetches and validation)."""
+        if self._deps_cache is None:
+            raw = _check(self.client.get("/_dash-dependencies"), "reading callbacks").get_json()
+            specs = tuple(CallbackSpec.model_validate(dep) for dep in _as_list(raw))
+            # Internal cache on frozen session; app callback graph is immutable per session.
+            object.__setattr__(self, "_deps_cache", specs)
+        return cast("tuple[CallbackSpec, ...]", self._deps_cache)
 
     def dependencies(self) -> list[CallbackSpec]:
         """Every registered callback: output, inputs, state, flags."""
-        raw = _check(self.client.get("/_dash-dependencies"), "reading callbacks").get_json()
-        return [CallbackSpec.model_validate(dep) for dep in _as_list(raw)]
+        return list(self.dependencies_tuple())
 
     def raw_layout(self, path: str = "/") -> ComponentNode:
         """The layout the app serves. For multi-page apps this is only the shell."""
@@ -165,13 +182,16 @@ class AppSession:
         """POST one callback to /_dash-update-component."""
         resp = self.client.post("/_dash-update-component", body.to_wire())
         if resp.status_code == 204:
-            return CallbackResponse(outputs={}, prevented=True)
+            return CallbackResponse.model_construct(outputs={}, prevented=True)
         if resp.status_code != 200:
             detail = _server_error(resp)
             raise TransportError(f"callback {body.output} failed ({resp.status_code}): {detail}")
         payload = resp.get_json()
         if not isinstance(payload, dict):
             raise ParseError(f"callback {body.output} returned no JSON object")
+        response_data = payload.get("response")
+        if isinstance(response_data, dict):
+            return CallbackResponse.model_construct(outputs=response_data, prevented=False)
         return CallbackResponse.model_validate(payload)
 
     def pages(self) -> list[PageInfo]:
@@ -195,6 +215,8 @@ class AppSession:
 
     def is_multi_page(self) -> bool:
         """Whether the app uses Dash's multi-page `_pages_content` callback."""
+        if self._nav_checked:
+            return self._nav_cache is not None
         try:
             self.find_callback()
         except CallbackNotFoundError:
@@ -207,12 +229,16 @@ class AppSession:
         With no argument, returns the internal multi-page navigation callback
         (the one that fills `_pages_content`), or raises if there is none.
         """
-        deps = self.dependencies()
+        deps = self.dependencies_tuple()
         if output is None:
-            for dep in deps:
-                if "_pages_content" in dep.output:
-                    return dep
-            raise CallbackNotFoundError("no pages callback: this is not a multi-page app")
+            if not self._nav_checked:
+                nav = next((dep for dep in deps if "_pages_content" in dep.output), None)
+                # Internal cache on frozen session to avoid rescanning dependencies.
+                object.__setattr__(self, "_nav_cache", nav)
+                object.__setattr__(self, "_nav_checked", True)
+            if self._nav_cache is None:
+                raise CallbackNotFoundError("no pages callback: this is not a multi-page app")
+            return self._nav_cache
         matches: list[CallbackSpec] = []
         for dep in deps:
             if dep.output == output:
@@ -237,10 +263,10 @@ class AppSession:
             pages = self.pages()
             return [page.path for page in pages] if pages else ["/"]
         seen: set[str] = {"/"}
-        queue = ["/"]
+        queue = deque(["/"])
         found: list[str] = []
         while queue:
-            path = queue.pop(0)
+            path = queue.popleft()
             if path == "/":
                 tree = self.page_layout(path)
             else:
@@ -270,8 +296,8 @@ class AppSession:
             return self.raw_layout(path)
 
         inputs = (
-            PropRef(id="_pages_location", prop="pathname", value=path),
-            PropRef(id="_pages_location", prop="search", value=""),
+            PropRef.model_construct(id="_pages_location", prop="pathname", value=path),
+            PropRef.model_construct(id="_pages_location", prop="search", value=""),
         )
         body = CallbackBody(
             output=nav.output,

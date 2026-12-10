@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from dash_flow import commands, daemon, load
+from dash_flow import __version__, commands, daemon, load
 from dash_flow.config import Config
 from dash_flow.daemon.protocol import (
     Command,
@@ -29,6 +29,12 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="dash-flow",
         description="Inspect a Dash app headlessly: pages, UI, callbacks, health.",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument(
         "--app",

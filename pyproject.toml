@@ -1,16 +1,37 @@
 [project]
-name = "dash-flow"
-version = "0.1.0"
+name = "python-dash-flow"
+dynamic = ["version"]
 description = "Let an AI agent see a Dash app without a browser"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Adam Buckingham", email = "AJBuckingham7@gmail.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "dash>=4.5.2",
-    "pydantic>=2.14.4",
+    "dash>=3.0.0",
+    "pydantic>=2.10.0",
 ]
+keywords = ["dash", "plotly", "testing", "pytest", "headless", "cli", "ai-agent"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: Dash",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Testing",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/BuckinghamAJ/dash-flow"
+Repository = "https://github.com/BuckinghamAJ/dash-flow"
+Issues = "https://github.com/BuckinghamAJ/dash-flow/issues"
+Documentation = "https://github.com/BuckinghamAJ/dash-flow#readme"
 
 [project.scripts]
 dash-flow = "dash_flow.cli:main"
@@ -39,8 +60,21 @@ testpaths = ["tests"]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "src/dash_flow/__init__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/dash_flow"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [
+    "/.agents",
+    "/AGENTS.md",
+    "/benchmarks",
+    "/docs",
+    "/plans",
+    "/uv.lock",
+]
 
 [tool.ruff]
 line-length = 100

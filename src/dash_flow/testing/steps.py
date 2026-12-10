@@ -15,6 +15,7 @@ from dash_flow.testing.flow import (
     Step,
     StepRecord,
     apply_initial,
+    apply_prop_updates_if_flat,
     short_repr,
     summarize_changes,
 )
@@ -55,10 +56,7 @@ def set_prop(target: str, value: JsonValue) -> Step:
 
     def _run(current: Flow) -> Flow:
         next_flow, summary = _apply_prop_update(current, target, value)
-        return replace(
-            next_flow,
-            history=(*current.history, StepRecord(desc, summary)),
-        )
+        return next_flow.record(desc, summary)
 
     return _run
 
@@ -82,11 +80,12 @@ def click(component_id: str, *, times: int = 1) -> Step:
             next_flow, summary = _apply_prop_update(next_flow, target, current_clicks + 1)
             summaries.append(summary)
             all_changes.extend(next_flow.last_changes)
-        return replace(
+        final_flow = replace(
             next_flow,
             last_changes=tuple(all_changes),
             history=(*current.history, StepRecord(desc, "; ".join(summaries))),
         )
+        return final_flow.inherit_props_cache(next_flow)
 
     return _run
 
@@ -213,10 +212,11 @@ def _split_id_prop(target: str) -> tuple[str, str]:
 def _apply_prop_update(current: Flow, target: str, value: JsonValue) -> tuple[Flow, str]:
     id_, prop = _split_id_prop(target)
     setting = InputSetting(id=id_, prop=prop, value=value)
-    result = apply_setting(current.app_session(), setting, path=current.path)
-    next_state = current.state.with_output(id_, prop, value)
-    for change in result.outputs:
-        next_state = next_state.with_output(change.id, change.prop, change.after)
+    prev_props = current.cached_props()
+    result = apply_setting(current.app_session(), setting, path=current.path, props=prev_props)
+    updates: list[tuple[str, str, JsonValue]] = [(id_, prop, value)]
+    updates.extend((c.id, c.prop, c.after) for c in result.outputs)
+    next_state = current.state.with_updates(updates)
     summary_parts = [f"{target}={short_repr(value)}"]
     if result.outputs:
         summary_parts.append(summarize_changes(result.outputs))
@@ -226,6 +226,9 @@ def _apply_prop_update(current: Flow, target: str, value: JsonValue) -> tuple[Fl
         last_changes=result.outputs,
         last_not_run=result.not_run,
     )
+    updated_props = apply_prop_updates_if_flat(prev_props, updates)
+    if updated_props is not None:
+        next_flow.with_cached_props(updated_props)
     return next_flow, ", ".join(summary_parts)
 
 

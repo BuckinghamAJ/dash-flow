@@ -46,6 +46,14 @@ def serve(app_spec: str, *, action: ServeAction) -> ServeResult:
 
 
 def _start(app_spec: str) -> ServeResult:
+    if sys.platform == "win32":
+        return ServeResult(
+            exit_code=1,
+            stderr=(
+                "error: dash-flow serve daemon mode is only supported "
+                "on POSIX systems (Linux/macOS)"
+            ),
+        )
     if (conn := try_connect(app_spec)) is not None:
         info = conn.info
         return ServeResult(
