@@ -3,4 +3,4 @@
 from dash_flow.load import AppSession, load_app, session
 
 __all__ = ["AppSession", "load_app", "session"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
