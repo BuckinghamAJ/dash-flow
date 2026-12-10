@@ -1,4 +1,4 @@
-"""Daemon runtime state: wraps shared SessionState for `dij serve`."""
+"""Daemon runtime state: wraps shared SessionState for `dash-flow serve`."""
 
 from __future__ import annotations
 
@@ -10,16 +10,16 @@ from http.server import ThreadingHTTPServer
 
 import dash
 
-from dash_interaction_json.daemon.protocol import DaemonInfo
-from dash_interaction_json.load import AppSession, Transport
-from dash_interaction_json.state import SessionState, StatefulAppSession
+from dash_flow.daemon.protocol import DaemonInfo
+from dash_flow.load import AppSession, Transport
+from dash_flow.state import SessionState, StatefulAppSession
 
 __all__ = ["DaemonState", "SessionState"]
 
 
 @dataclass(slots=True)
 class DaemonState:
-    """Deliberately mutable: the one place in dij that owns state over time."""
+    """Deliberately mutable: the one place in dash-flow that owns state over time."""
 
     lock: threading.Lock
     app_spec: str

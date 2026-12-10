@@ -2,7 +2,7 @@
 
 For each callback you get what goes in, what comes out, which values each
 input can take (from its `options`/`values` prop), and flags for anything
-`dij` cannot run (clientside, pattern matching).
+`dash-flow` cannot run (clientside, pattern matching).
 """
 
 from __future__ import annotations
@@ -11,10 +11,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import chain
 
-from dash_interaction_json.errors import OptionsNotFoundError
-from dash_interaction_json.layout import component_props, options_for
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.models import CallbackSpec, JsonObj, PropRef
+from dash_flow.errors import OptionsNotFoundError
+from dash_flow.layout import component_props, options_for
+from dash_flow.load import AppSession
+from dash_flow.models import CallbackSpec, JsonObj, PropRef
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,9 +56,9 @@ def _summary(dep: CallbackSpec, props_by_id: Mapping[str, JsonObj]) -> CallbackS
     values = _input_values(chain(dep.inputs, dep.state), props_by_id)
     notes = []
     if dep.clientside:
-        notes.append("clientside: cannot be run by dij")
+        notes.append("clientside: cannot be run by dash-flow")
     if dep.pattern_matching:
-        notes.append("pattern matching: cannot be run by dij")
+        notes.append("pattern matching: cannot be run by dash-flow")
     return CallbackSummary(
         output=dep.output,
         inputs=tuple(dep.inputs),

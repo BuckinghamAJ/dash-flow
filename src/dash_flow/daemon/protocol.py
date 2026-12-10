@@ -1,4 +1,4 @@
-"""The control protocol between `dij` commands and the daemon."""
+"""The control protocol between `dash-flow` commands and the daemon."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
-from dash_interaction_json.load import HttpResult
-from dash_interaction_json.models import JsonValue
+from dash_flow.load import HttpResult
+from dash_flow.models import JsonValue
 
 CALL_TIMEOUT = 300.0
 
@@ -43,6 +43,7 @@ class Request(BaseModel):
     spec: str | None = None
     fmt: Literal["tree", "flat"] = "tree"
     frontend: bool = False
+    strict: bool = False
     session: SessionAction = SessionAction.SHOW
 
 
@@ -69,6 +70,6 @@ class DaemonConnection(Protocol):
     @property
     def info(self) -> DaemonInfo: ...
 
-    def call(self, request: Request, *, timeout: float = CALL_TIMEOUT) -> Response: ...
+    def call(self, request: Request, *, timeout: float | None = None) -> Response: ...
 
-    def post(self, data: bytes, *, timeout: float = CALL_TIMEOUT) -> HttpResult: ...
+    def post(self, data: bytes, *, timeout: float | None = None) -> HttpResult: ...

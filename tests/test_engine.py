@@ -9,14 +9,14 @@ import dash
 import pytest
 from dash import Input, Output, State, ctx, dcc, html, no_update
 from dash.exceptions import PreventUpdate
-from test_cli import run_dij
+from test_cli import run_cli
 
-from dash_interaction_json import cli
-from dash_interaction_json.errors import CallbackCycleError
-from dash_interaction_json.invoke import apply_set, invoke, run_initial_callbacks
-from dash_interaction_json.layout import NodeView, component_props, snapshot
-from dash_interaction_json.load import from_app, load_app
-from dash_interaction_json.state import SessionState, StatefulAppSession
+from dash_flow import cli
+from dash_flow.errors import CallbackCycleError
+from dash_flow.invoke import apply_set, invoke, run_initial_callbacks
+from dash_flow.layout import NodeView, component_props, snapshot
+from dash_flow.load import from_app, load_app
+from dash_flow.state import SessionState, StatefulAppSession
 
 
 def test_cascading_callbacks_and_triggered_id() -> None:
@@ -342,13 +342,13 @@ def test_daemon_inherits_cascading_and_dynamic_children(
     spec = str(app_file)
     assert cli.main(["serve", "--app", spec]) == 0
     try:
-        code, set_out = run_dij("set", "mount-btn.n_clicks=1", "--app", spec)
+        code, set_out = run_cli("set", "mount-btn.n_clicks=1", "--app", spec)
         assert code == 0
         payload = json.loads(set_out)
         outputs = {item["id"]: item["after"] for item in payload["outputs"]}
         assert outputs["mirror"] == "mirrored"
 
-        code, snap_out = run_dij("snapshot", "--path", "/", "--app", spec)
+        code, snap_out = run_cli("snapshot", "--path", "/", "--app", spec)
         assert code == 0
         assert "mounted-label" in snap_out
         assert "mounted:1" in snap_out

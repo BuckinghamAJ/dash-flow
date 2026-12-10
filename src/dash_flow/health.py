@@ -1,7 +1,7 @@
 """Health checks: is the app put together correctly?
 
 Each check reports ok/warn/fail with a plain message. Any fail means the
-CLI exits 1, so an agent can treat `dij health` as a gate.
+CLI exits 1, so an agent can treat `dash-flow health` as a gate.
 """
 
 from __future__ import annotations
@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from enum import StrEnum
 from itertools import chain
 
-from dash_interaction_json.errors import DijError
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.models import CallbackSpec, Children, JsonObj, iter_nodes
+from dash_flow.errors import DashFlowError
+from dash_flow.load import AppSession
+from dash_flow.models import CallbackSpec, Children, JsonObj, iter_nodes
 
 
 class CheckStatus(StrEnum):
@@ -33,7 +33,7 @@ class Check:
 
 @dataclass(frozen=True, slots=True)
 class PageLayouts:
-    """What each registered page did when `dij` tried to load it."""
+    """What each registered page did when `dash-flow` tried to load it."""
 
     loaded: dict[str, Children]
     failed: dict[str, str]
@@ -59,8 +59,9 @@ def run_checks(session: AppSession) -> tuple[Check, ...]:
     )
 
 
-def has_failures(checks: tuple[Check, ...] | list[Check]) -> bool:
-    return any(check.status is CheckStatus.FAIL for check in checks)
+def has_failures(checks: tuple[Check, ...] | list[Check], *, strict: bool = False) -> bool:
+    failing = {CheckStatus.FAIL, CheckStatus.WARN} if strict else {CheckStatus.FAIL}
+    return any(check.status in failing for check in checks)
 
 
 def _load_pages(session: AppSession) -> PageLayouts:
@@ -70,7 +71,7 @@ def _load_pages(session: AppSession) -> PageLayouts:
     for page in session.pages():
         try:
             loaded[page.path] = session.page_layout(page.path)
-        except DijError as error:
+        except DashFlowError as error:
             failed[page.path] = str(error)
     return PageLayouts(loaded=loaded, failed=failed)
 
@@ -178,6 +179,6 @@ def _check_runnable(deps: list[CallbackSpec]) -> Check:
     if clientside:
         return Check(
             CheckStatus.WARN,
-            "clientside callbacks cannot be run by dij: " + ", ".join(clientside),
+            "clientside callbacks cannot be run by dash-flow: " + ", ".join(clientside),
         )
     return Check(CheckStatus.OK, "no clientside callbacks")

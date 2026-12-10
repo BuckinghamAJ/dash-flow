@@ -12,9 +12,9 @@ from dataclasses import dataclass, field
 from itertools import chain
 from typing import Literal, cast
 
-from dash_interaction_json.errors import DijError, OptionsNotFoundError
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.models import (
+from dash_flow.errors import DashFlowError, OptionsNotFoundError
+from dash_flow.load import AppSession
+from dash_flow.models import (
     CallbackSpec,
     Children,
     ComponentNode,
@@ -313,7 +313,7 @@ def fill_defaults(tree: Children, deps: list[CallbackSpec]) -> Children:
     """Make sure every prop a callback reads has a visible starting value.
 
     `n_clicks`-style props start at 0; anything else not set in the layout is
-    reported by `dij health` instead of being shown.
+    reported by `dash-flow health` instead of being shown.
     """
     return _fill(tree, _props_read_by_callbacks(deps))
 
@@ -367,7 +367,7 @@ def component_props(session: AppSession, *, path: str | None = None) -> dict[str
     for page_path in session.all_page_paths():
         try:
             tree = session.page_layout(page_path)
-        except DijError:
+        except DashFlowError:
             continue
         _merge_props(props_by_id, tree)
     if session.is_multi_page():

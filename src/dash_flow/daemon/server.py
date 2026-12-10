@@ -15,18 +15,18 @@ from pathlib import Path
 import dash
 from pydantic import ValidationError
 
-from dash_interaction_json.commands import CommandOutcome, execute
-from dash_interaction_json.daemon.discovery import (
+from dash_flow.commands import CommandOutcome, execute
+from dash_flow.daemon.discovery import (
     app_file,
     source_fingerprint,
     state_path,
     write_state,
 )
-from dash_interaction_json.daemon.protocol import Command, Request, Response, SessionAction
-from dash_interaction_json.daemon.state import DaemonState, SessionState
-from dash_interaction_json.errors import AppLoadError
-from dash_interaction_json.load import InProcessTransport, load_app
-from dash_interaction_json.models import JsonObj
+from dash_flow.daemon.protocol import Command, Request, Response, SessionAction
+from dash_flow.daemon.state import DaemonState, SessionState
+from dash_flow.errors import AppLoadError
+from dash_flow.load import InProcessTransport, load_app
+from dash_flow.models import JsonObj
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class _Handler(BaseHTTPRequestHandler):
     state: DaemonState
 
     def do_POST(self) -> None:
-        if self.path != "/dij":
+        if self.path != "/dash-flow":
             self._send(404, {"error": f"unknown path {self.path!r}"})
             return
         length = int(self.headers.get("Content-Length", "0"))
@@ -76,7 +76,7 @@ def _handler_for(state: DaemonState) -> type[_Handler]:
 
 
 def _server_from_fd(fd: int, state: DaemonState) -> _ControlServer:
-    """Adopt the listening socket `dij serve` bound in the parent process."""
+    """Adopt the listening socket `dash-flow serve` bound in the parent process."""
     server = _ControlServer(("127.0.0.1", 0), _handler_for(state), bind_and_activate=False)
     server.socket.close()
     server.socket = socket.socket(fileno=fd)
@@ -169,14 +169,14 @@ def _serve_loop(server: ThreadingHTTPServer, state: DaemonState) -> None:
 
 
 def _parse(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="python -m dash_interaction_json.daemon")
+    parser = argparse.ArgumentParser(prog="python -m dash_flow.daemon")
     parser.add_argument("--app-spec", required=True)
     parser.add_argument("--fd", required=True, type=int)
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Child entry point (`python -m dash_interaction_json.daemon`)."""
+    """Child entry point (`python -m dash_flow.daemon`)."""
     args = _parse(argv)
     try:
         app = load_app(args.app_spec)

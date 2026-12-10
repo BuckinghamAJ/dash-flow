@@ -8,12 +8,12 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from dash_interaction_json import cli, daemon
-from dash_interaction_json.errors import TransportError
-from dash_interaction_json.invoke import explore
-from dash_interaction_json.layout import NodeView, snapshot
-from dash_interaction_json.load import AppSession, HttpResult, InProcessTransport, load_app
-from dash_interaction_json.models import ComponentId, ComponentNode, JsonObj
+from dash_flow import cli, daemon
+from dash_flow.errors import TransportError
+from dash_flow.invoke import explore
+from dash_flow.layout import NodeView, snapshot
+from dash_flow.load import AppSession, HttpResult, InProcessTransport, load_app
+from dash_flow.models import ComponentId, ComponentNode, JsonObj
 
 
 def test_snapshot_preserves_dict_style_dropdown_options() -> None:

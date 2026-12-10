@@ -6,11 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 
-from dash_interaction_json.errors import ParseError
-from dash_interaction_json.invoke import InputSetting, OutputChange, apply_setting
-from dash_interaction_json.models import JsonValue
-from dash_interaction_json.state import SessionState
-from dash_interaction_json.testing.flow import (
+from dash_flow.errors import ParseError
+from dash_flow.invoke import InputSetting, OutputChange, apply_setting
+from dash_flow.models import JsonValue
+from dash_flow.state import SessionState
+from dash_flow.testing.flow import (
     Flow,
     Step,
     StepRecord,

@@ -11,15 +11,16 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from dash_interaction_json.errors import (
+from dash_flow.config import Config
+from dash_flow.errors import (
     CallbackCycleError,
     CallbackNotFoundError,
     CallbackNotRunnableError,
     ParseError,
 )
-from dash_interaction_json.layout import component_props, options_for, props_from_tree
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.models import (
+from dash_flow.layout import component_props, options_for, props_from_tree
+from dash_flow.load import AppSession
+from dash_flow.models import (
     CallbackBody,
     CallbackResponse,
     CallbackSpec,
@@ -71,7 +72,7 @@ class OutputChange:
 
 @dataclass(frozen=True, slots=True)
 class SetResult:
-    """What `dij set` reports: the change and everything it affected."""
+    """What `dash-flow set` reports: the change and everything it affected."""
 
     key: str
     from_value: JsonValue = None
@@ -89,7 +90,7 @@ class SetResult:
 
 @dataclass(frozen=True, slots=True)
 class ExploreResult:
-    """One option tried by `dij explore`, with everything it produced."""
+    """One option tried by `dash-flow explore`, with everything it produced."""
 
     key: str
     value: JsonValue = None
@@ -246,6 +247,7 @@ def _propagate(
     changes: list[OutputChange] = []
     blocked_all: list[str] = []
     steps = 0
+    max_steps = Config.load().max_cascade_steps
 
     while frontier:
         runnable, blocked = runnable_callbacks(_deps_for_triggers(deps, frontier))
@@ -254,9 +256,9 @@ def _propagate(
         next_frontier: list[tuple[str, str]] = []
         for dep in runnable:
             steps += 1
-            if steps > MAX_CASCADE_STEPS:
+            if steps > max_steps:
                 raise CallbackCycleError(
-                    f"cascading callbacks exceeded {MAX_CASCADE_STEPS} steps (last: {dep.output})"
+                    f"cascading callbacks exceeded {max_steps} steps (last: {dep.output})"
                 )
             changed_ids = _changed_keys_for(dep, frontier_set)
             dep_changes = _run_and_apply(session, dep, working, changed_prop_ids=changed_ids)
@@ -361,7 +363,7 @@ def triggered_by(session: AppSession, id_: str, prop: str) -> list[CallbackSpec]
 def runnable_callbacks(
     deps: list[CallbackSpec],
 ) -> tuple[list[CallbackSpec], tuple[str, ...]]:
-    """Split callbacks into ones dij can run and ones it cannot (with why)."""
+    """Split callbacks into ones dash-flow can run and ones it cannot (with why)."""
     ok = []
     blocked = []
     for dep in deps:

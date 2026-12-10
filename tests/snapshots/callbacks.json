@@ -52,7 +52,7 @@
     ],
     "state": [],
     "notes": [
-      "clientside: cannot be run by dij"
+      "clientside: cannot be run by dash-flow"
     ],
     "clientside": true
   }

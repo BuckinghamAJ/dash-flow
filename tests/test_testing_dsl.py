@@ -1,4 +1,4 @@
-"""Tests for the pure-Python pipe testing DSL and `dij_app` pytest fixture."""
+"""Tests for the pure-Python pipe testing DSL and `dash_flow` pytest fixture."""
 
 from __future__ import annotations
 
@@ -12,9 +12,9 @@ from dash import Input, Output, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from werkzeug.serving import make_server
 
-from dash_interaction_json.errors import FlowAssertionError
-from dash_interaction_json.testing import (
-    DijAppFactory,
+from dash_flow.errors import FlowAssertionError
+from dash_flow.testing import (
+    DashFlowFactory,
     Flow,
     check,
     click,
@@ -31,8 +31,8 @@ from dash_interaction_json.testing import (
 )
 
 
-def test_examples_app_counter_and_immutable_branching(dij_app: DijAppFactory) -> None:
-    base = dij_app("examples.app:app") | goto("/counter") | click("counter-btn")
+def test_examples_app_counter_and_immutable_branching(dash_flow: DashFlowFactory) -> None:
+    base = dash_flow("examples.app:app") | goto("/counter") | click("counter-btn")
 
     branch_a = (
         base
@@ -58,9 +58,9 @@ def test_examples_app_counter_and_immutable_branching(dij_app: DijAppFactory) ->
     base | reset() | expect("counter-output.children", "Clicks: 0")
 
 
-def test_examples_app_data_initial_callbacks_and_nested_paths(dij_app: DijAppFactory) -> None:
+def test_examples_app_data_initial_callbacks_and_nested_paths(dash_flow: DashFlowFactory) -> None:
     (
-        dij_app("examples.app:app")
+        dash_flow("examples.app:app")
         | goto("/data")
         | expect("data-graph.figure.layout.title", "Revenue growth (%)")
         | expect("data-graph.figure.data.0.name", "Widget Co")
@@ -74,7 +74,7 @@ def test_examples_app_data_initial_callbacks_and_nested_paths(dij_app: DijAppFac
     )
 
 
-def test_dynamic_children_prevent_update_and_check(dij_app: DijAppFactory) -> None:
+def test_dynamic_children_prevent_update_and_check(dash_flow: DashFlowFactory) -> None:
     app = dash.Dash("dsl_workflow", suppress_callback_exceptions=True)
     app.layout = html.Div(
         [
@@ -102,7 +102,7 @@ def test_dynamic_children_prevent_update_and_check(dij_app: DijAppFactory) -> No
         )
 
     step1 = (
-        dij_app(app)
+        dash_flow(app)
         | expect_absent("results-box")
         | click("search-btn")
         | expect_present("results-box")
@@ -130,10 +130,10 @@ def test_dynamic_children_prevent_update_and_check(dij_app: DijAppFactory) -> No
     )
 
 
-def test_flow_assertion_error_includes_trace_and_diff(dij_app: DijAppFactory) -> None:
+def test_flow_assertion_error_includes_trace_and_diff(dash_flow: DashFlowFactory) -> None:
     with pytest.raises(FlowAssertionError) as exc_info:
         (
-            dij_app("examples.app:app")
+            dash_flow("examples.app:app")
             | goto("/counter")
             | click("counter-btn")
             | click("counter-btn")
@@ -167,9 +167,11 @@ def live_examples_url() -> Iterator[str]:
         thread.join()
 
 
-def test_flow_works_over_http_attach_mode(dij_app: DijAppFactory, live_examples_url: str) -> None:
+def test_flow_works_over_http_attach_mode(
+    dash_flow: DashFlowFactory, live_examples_url: str
+) -> None:
     (
-        dij_app(url=live_examples_url)
+        dash_flow(url=live_examples_url)
         | goto("/counter")
         | click("counter-btn", times=2)
         | expect("counter-output.children", "Clicks: 2")

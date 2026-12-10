@@ -8,18 +8,19 @@ from typing import NoReturn, Protocol
 
 import dash
 
-from dash_interaction_json.errors import FlowAssertionError, ParseError
-from dash_interaction_json.invoke import OutputChange, run_initial_callbacks
-from dash_interaction_json.layout import component_props
-from dash_interaction_json.load import AppSession, attach, from_app, session
-from dash_interaction_json.models import JsonObj, JsonValue
-from dash_interaction_json.state import SessionState, StatefulAppSession
+from dash_flow.config import Config
+from dash_flow.errors import FlowAssertionError, ParseError
+from dash_flow.invoke import OutputChange, run_initial_callbacks
+from dash_flow.layout import component_props
+from dash_flow.load import AppSession, attach, from_app, session
+from dash_flow.models import JsonObj, JsonValue
+from dash_flow.state import SessionState, StatefulAppSession
 
 type Step = Callable[[Flow], Flow]
 
 
-class DijAppFactory(Protocol):
-    """Callable returned by the `dij_app` pytest fixture."""
+class DashFlowFactory(Protocol):
+    """Callable returned by the `dash_flow` pytest fixture."""
 
     def __call__(
         self,
@@ -169,7 +170,15 @@ def flow(
             raise ParseError("pass either target or url to flow, not both")
         base, label = attach(url), f"url={url!r}"
     elif target is None:
-        raise ParseError("flow requires an app, module spec, AppSession, or url=")
+        cfg = Config.load()
+        if cfg.url is not None:
+            base, label = attach(cfg.url), f"url={cfg.url!r}"
+        elif cfg.app is not None:
+            base, label = session(cfg.app), repr(cfg.app)
+        else:
+            raise ParseError(
+                "flow requires an app, module spec, AppSession, url=, or configured app/url"
+            )
     elif isinstance(target, dash.Dash):
         base, label = from_app(target), repr(target.title or target.config.name)
     elif isinstance(target, str):

@@ -1,212 +1,800 @@
-# dash-interaction-json
+# dash-flow
 
-Let an AI agent see a Dash app without a browser. `dij` loads your app in-process
-(no server, no Playwright, milliseconds per command) and answers in plain JSON:
-which pages exist, what is on the screen, which callbacks are wired to what, what
-a callback returns, and whether the app is put together correctly.
+**Headless inspection, stateful interaction, and pipe-driven workflow testing for Plotly Dash apps—built for both humans and AI agents.**
 
-## Install
+`dash-flow` (alias `dflow`) talks directly to your Dash app's real JSON endpoints (`/_dash-layout`, `/_dash-dependencies`, and `/_dash-update-component`) in-process without launching a browser or Playwright. You get clean, wiring-annotated JSON on the CLI, a hot-reloading stateful daemon for multi-step sessions, an HTTP attach mode for live servers, and a Python pipe DSL (`|`) with an auto-registered `dash_flow` pytest fixture.
+
+---
+
+## Table of Contents
+
+- [Why `dash-flow`?](#why-dash-flow)
+- [Install & Quick Start](#install--quick-start)
+- [AI Agent Skill](#ai-agent-skill)
+- [Workflow Testing with the Pipe DSL (`dash_flow.testing`)](#workflow-testing-with-the-pipe-dsl-dash_flowtesting)
+  - [Targets & Entry Points](#targets--entry-points)
+  - [The Power of Piping (`|`) & Custom Reusable Steps](#the-power-of-piping--custom-reusable-steps)
+  - [Zero-Cost Branching](#zero-cost-branching)
+  - [Comprehensive State Verification Reference](#comprehensive-state-verification-reference)
+  - [Deep Nested Dot-Path Assertions](#deep-nested-dot-path-assertions)
+  - [Verifying Dynamic UI, `PreventUpdate`, and Partial `no_update`](#verifying-dynamic-ui-preventupdate-and-partial-no_update)
+  - [Diagnostic Failure Traces (`FlowAssertionError`)](#diagnostic-failure-traces-flowassertionerror)
+- [What the State-Simulation Engine Verifies Under the Hood](#what-the-state-simulation-engine-verifies-under-the-hood)
+- [The `dash-flow` (`dflow`) CLI](#the-dash-flow-dflow-cli)
+  - [Target Resolution](#target-resolution)
+- [Execution Modes](#execution-modes)
+  - [1. In-Process Mode (Default)](#1-in-process-mode-default)
+  - [2. Stateful Daemon Mode (`dash-flow serve`)](#2-stateful-daemon-mode-dash-flow-serve)
+  - [3. Attach Mode (`--url` / `DASH_FLOW_URL`)](#3-attach-mode---url--dash_flow_url)
+- [Configuration (`pyproject.toml` & Environment Variables)](#configuration-pyprojecttoml--environment-variables)
+- [CLI Command Reference & Output Formats](#cli-command-reference--output-formats)
+- [CLI Piping & Shell Automation (`jq`)](#cli-piping--shell-automation-jq)
+- [Why Not Just Use Dash's Raw JSON Directly?](#why-not-just-use-dashs-raw-json-directly)
+- [Programmatic Python API & Typed Errors](#programmatic-python-api--typed-errors)
+- [Known Limitations](#known-limitations)
+- [Development & Contributing](#development--contributing)
+
+---
+
+## Why `dash-flow`?
+
+Calling Dash callbacks directly in Python misses layout wiring, `State` lookups, `prevent_initial_call`, cascades, and dynamic children; spinning up Playwright is slow, flaky, and floods AI context windows with DOM noise.
+
+`dash-flow` hits Dash's real Flask endpoints in-process (or over HTTP)—giving you deterministic CLI JSON, a hot-reloading daemon, and a pipe-driven (`|`) pytest DSL with zero browser.
+
+---
+
+## Install & Quick Start
+
+Requires Python 3.12+ (`dash>=4.5.2`, `pydantic>=2.14.4`).
 
 ```sh
-uv add dash-interaction-json   # or: uv sync in this repo
+uv add dash-flow
+# or with pip:
+pip install dash-flow
 ```
 
-## Commands
+Both `dash-flow` and the short alias `dflow` are installed as CLI commands, and the `dash_flow` pytest fixture is automatically registered via the `pytest11` entry point—no `conftest.py` setup required.
+
+### CLI quick start (using the included example app)
 
 ```sh
-dij pages                                   # where can I go?
-dij snapshot --path /data                   # what is on this page? (tree format)
-dij snapshot --path /data --format flat     # one row per component
-dij snapshot --path /data --frontend        # include style/class props for frontend work
-dij callbacks                               # when I change X, what updates?
-dij invoke --output data-graph.figure --set data-dropdown.value=margin
-dij set data-dropdown.value=margin          # change it and show what changed
-dij explore data-dropdown.value             # try every option, collect outputs
-dij health                                  # is the app put together correctly?
+# 1. Verify the app imports, all pages load, and every callback ID exists
+dash-flow health --app examples.app:app
+
+# 2. Inspect a page as clean, wiring-annotated JSON (using the short alias `dflow`)
+dflow snapshot --path /data --app examples.app:app
+
+# 3. Change an input and inspect the diff + triggered outputs
+dflow set data-dropdown.value=margin --app examples.app:app
+
+# 4. Sweep every option of a dropdown/input in one command
+dflow explore data-dropdown.value --app examples.app:app
 ```
 
-By default `dij` opens `app.py` in the current folder and uses the variable called
-`app` — the usual way a Dash app is started. If the app is somewhere else, pass
-`--app examples.app:app` ("open `examples/app.py`, take the variable called `app`").
+### Pytest quick start
 
-In this repo the example app lives in `examples/`, so commands look like:
+```python
+from dash_flow.testing import (
+    DashFlowFactory,
+    expect,
+    expect_changed,
+    goto,
+    matches,
+    set_prop,
+)
 
-```sh
-uv run dij snapshot --path /data --app examples.app:app
+
+def test_data_page_metric_switch(dash_flow: DashFlowFactory) -> None:
+    (
+        dash_flow("examples.app:app")
+        | goto("/data")
+        | expect("data-graph.figure.layout.title", "Revenue growth (%)")
+        | expect("data-graph.figure.data.0.name", "Widget Co")
+        | set_prop("data-dropdown.value", "margin")
+        | expect_changed("data-graph.figure")
+        | expect("data-graph.figure.layout.title", "Profit margin (%)")
+        | expect(
+            "data-graph.figure.data",
+            matches(lambda d: isinstance(d, list) and len(d) == 3, "3 traces"),
+        )
+    )
 ```
 
-**Attach mode** — instead of importing the app, point `--url` (or `DIJ_URL`) at a
-Dash server that is already running and `dij` talks to it over HTTP. Useful when
-the app is slow to import, or when an agent is driving a server someone else
-started:
+---
 
-```sh
-python app.py &                          # a normal, running Dash server
-dij snapshot --path /counter --url http://localhost:8050
-export DIJ_URL=http://localhost:8050     # then omit the flag everywhere
-dij explore data-dropdown.value
-dij set data-dropdown.value=margin
+## AI Agent Skill
+
+This repository includes a ready-to-use agent skill at **[`skills/dash-flow/SKILL.md`](skills/dash-flow/SKILL.md)** so coding agents automatically reach for `dash-flow` (`dflow`) instead of launching a browser or Playwright.
+
+---
+
+## Workflow Testing with the Pipe DSL (`dash_flow.testing`)
+
+### Targets & Entry Points
+
+Use the auto-registered **`dash_flow`** fixture inside pytest:
+
+```python
+# Inside pytest: dash_flow(target=None, *, url=None, path="/", run_initial=True)
+dash_flow(app)  # 1. In-process dash.Dash instance
+dash_flow("examples.app:app")  # 2. Module spec ("pkg.mod:var" or "path/to/app.py:var")
+dash_flow(app_session)  # 3. Existing AppSession
+dash_flow(url="http://localhost:8050")  # 4. Live Dash server over HTTP
+dash_flow()  # 5. Configured target from DASH_FLOW_APP/URL or [tool.dash-flow]
 ```
 
-Page paths are discovered by following `href` links in the layouts, so
-`snapshot`, `callbacks`, `invoke`, `set`, and `explore` work in attach mode.
-`pages` and `health` need the page registry, which a running server does not
-expose — use `--app` for those.
+- `path`: Initial page path to load (default `"/"`).
+- `run_initial`: Whether to execute `prevent_initial_call=False` callbacks on mount and after `goto(...)` / `reset()` (default `True`).
 
-**Serve mode (the daemon)** — `dij serve` imports the app once and keeps it
-warm in a background daemon, together with a *session*: the client-side value
-model a browser tab would hold. Every later `dij` command for that app
-auto-attaches (no flags); without a daemon, `dij` prints a one-line notice and
-runs in-process as before.
+> Outside pytest (e.g., standalone smoke-test scripts, CI scripts, or a REPL), import `flow` from `dash_flow.testing`—it is the underlying function `dash_flow` returns and accepts the same target and keyword options.
+
+### The Power of Piping (`|`) & Custom Reusable Steps
+
+Every pipe step has the exact signature:
+
+```python
+type Step = Callable[[Flow], Flow]
+```
+
+Because `Flow.__or__` simply calls `step(self)`, **any plain Python function taking a `Flow` and returning a `Flow` plugs directly into `|`**—no base classes, plugins, or wrappers needed. You can compose domain-specific journeys out of small steps and reuse them across your entire test suite:
+
+```python
+from dash_flow.testing import DashFlowFactory, Flow, click, expect, goto, set_prop
+
+
+def open_counter_at(clicks: int):
+    def _step(f: Flow) -> Flow:
+        stepped = f | goto("/counter")
+        return stepped | click("counter-btn", times=clicks) if clicks else stepped
+
+    return _step
+
+
+def switch_to_margin(f: Flow) -> Flow:
+    return f | goto("/data") | set_prop("data-dropdown.value", "margin")
+
+
+def test_reusable_journeys(dash_flow: DashFlowFactory) -> None:
+    (
+        dash_flow("examples.app:app")
+        | open_counter_at(3)
+        | expect("counter-output.children", "Clicks: 3")
+        | switch_to_margin
+        | expect("data-graph.figure.layout.title", "Profit margin (%)")
+    )
+```
+
+### Zero-Cost Branching
+
+Piping `flow | step` never mutates `flow`; it returns a brand-new `Flow` snapshot with updated `state`, `last_changes`, `last_not_run`, and `history`.
+
+That makes **shared setup + branching** trivial and completely immune to test-order or state-leak bugs:
+
+```python
+def test_counter_and_branching(dash_flow: DashFlowFactory) -> None:
+    base = dash_flow("examples.app:app") | goto("/counter") | click("counter-btn")
+
+    # Branch A clicks twice more
+    branch_a = (
+        base
+        | click("counter-btn", times=2)
+        | expect("counter-output.children", "Clicks: 3")
+        | expect_changed("counter-output.children", "Clicks: 3")
+    )
+    assert branch_a.get("counter-btn.n_clicks") == 3
+
+    # `base` is untouched and can branch independently
+    base | expect("counter-output.children", "Clicks: 1")
+    base | reset() | expect("counter-output.children", "Clicks: 0")
+```
+
+Notice that `base` did not have to re-import the app or replay login/setup steps for each branch—each branch forks cleanly from the `base` `Flow` value.
+
+### Comprehensive State Verification Reference
+
+All helpers are exported from `dash_flow.testing`:
+
+#### Action Steps
+
+| Step | What it does |
+|---|---|
+| `goto(path, *, run_initial=True)` | Navigates the flow to `path` and optionally runs `prevent_initial_call=False` callbacks (and cascades) for that page. |
+| `set_prop("id.prop", value)` | Sets `id.prop` to `value`, runs every triggered callback and downstream cascade, and records both input and output values in `state`. |
+| `click("component_id", *, times=1)` | Increments `component_id.n_clicks` by 1 (`times` times, defaulting `None`/`missing` to `0`), firing callbacks on every click. |
+| `reset(*, run_initial=True)` | Clears remembered `SessionState` back to the initial layout on the current page (and optionally re-runs initial callbacks). |
+
+#### Assertion Steps & Matchers
+
+| Step / Helper | What it verifies |
+|---|---|
+| `expect("id.prop[.nested.0]", expected)` | Asserts that the component prop (or nested dict key / list index) exists and equals `expected` (or passes a `Matcher`). |
+| `expect_changed("id.prop", [expected])` | Asserts that `id.prop` actually changed (`before != after`) during the previous action step, and optionally checks its new value. |
+| `expect_unchanged("id.prop")` | Asserts that `id.prop` did **not** change during the previous action step (ideal for testing `PreventUpdate` and `no_update`). |
+| `expect_present("component_id")` | Asserts that `component_id` is currently mounted on the active page or app shell. |
+| `expect_absent("component_id")` | Asserts that `component_id` is **not** mounted on the active page or app shell. |
+| `check(predicate, label)` | Asserts an arbitrary `Callable[[Flow], bool]` predicate against the entire `Flow` snapshot, using `label` in error traces. |
+| `matches(predicate, label)` | Creates a named `Matcher(predicate, label)` for readable assertions inside `expect(...)` or `expect_changed(...)`. |
+
+#### Direct `Flow` Inspection Methods & Fields
+
+For custom `check(...)` predicates or standard Python `assert` statements, every `Flow` exposes:
+
+- `f.get("id.prop")` / `f.get("id.prop.nested.0")`: Read a prop or nested value (`None` if missing; defaults `n_clicks` to `0`).
+- `f.resolve("id.prop[.nested.0]")`: Returns `(found: bool, value: JsonValue)` so you can distinguish a missing target from an explicit `None`.
+- `f.props()`: Returns `{component_id: props_dict}` for the active page + app shell, overlaid with current `SessionState`.
+- `f.has_component("component_id")`: Returns whether the component is currently mounted.
+- `f.path`, `f.state`, `f.last_changes`, `f.last_not_run`, `f.history` (`tuple[StepRecord, ...]`).
+
+### Deep Nested Dot-Path Assertions
+
+`expect(...)` and `Flow.get(...)` walk arbitrarily deep through JSON objects and list indices (such as Plotly `figure` payloads, `dcc.Store` dicts, or table `data` rows) using dot-separated paths:
+
+```python
+(
+    dash_flow("examples.app:app")
+    | goto("/data")
+    | expect("data-graph.figure.layout.title", "Revenue growth (%)")
+    | expect("data-graph.figure.data.0.name", "Widget Co")
+    | expect("data-graph.figure.data.0.y.0", 12.0)
+    | expect(
+        "data-graph.figure.data",
+        matches(lambda traces: isinstance(traces, list) and len(traces) == 3, "3 traces"),
+    )
+)
+```
+
+### Verifying Dynamic UI, `PreventUpdate`, and Partial `no_update`
+
+Real Dash apps frequently mount new components dynamically via `Output(..., "children")`, abort updates with `raise PreventUpdate`, or update only a subset of outputs with `dash.no_update`. The DSL verifies every part of that lifecycle:
+
+```python
+import dash
+from dash import Input, Output, dcc, html, no_update
+from dash.exceptions import PreventUpdate
+from dash_flow.testing import (
+    DashFlowFactory,
+    check,
+    click,
+    expect,
+    expect_absent,
+    expect_changed,
+    expect_present,
+    expect_unchanged,
+)
+
+
+def test_dynamic_children_prevent_update_and_no_update(dash_flow: DashFlowFactory) -> None:
+    app = dash.Dash("workflow", suppress_callback_exceptions=True)
+    app.layout = html.Div(
+        [
+            dcc.Input(id="query", value=""),
+            html.Button("Search", id="search-btn", n_clicks=0),
+            html.Div("idle", id="status"),
+            html.Div(id="results-slot"),
+        ]
+    )
+
+    @app.callback(
+        Output("status", "children"),
+        Output("results-slot", "children"),
+        Input("search-btn", "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def run_search(n: int) -> tuple[object, object]:
+        if n == 2:
+            raise PreventUpdate
+        if n == 3:
+            return "kept-status", no_update
+        return f"search:{n}", html.Div(
+            [html.Div(f"result-{n}", id="result-card")],
+            id="results-box",
+        )
+
+    # 1. Click mounts dynamic children and updates status
+    step1 = (
+        dash_flow(app)
+        | expect_absent("results-box")
+        | click("search-btn")
+        | expect_present("results-box")
+        | expect("result-card.children", "result-1")
+        | expect_changed("status.children", "search:1")
+        | check(lambda f: f.get("status.children") == "search:1", "status matches search:1")
+    )
+
+    # 2. PreventUpdate leaves every output untouched
+    step2 = (
+        step1
+        | click("search-btn")
+        | expect_unchanged("status.children")
+        | expect_unchanged("results-slot.children")
+        | expect("result-card.children", "result-1")
+    )
+
+    # 3. Partial no_update updates status while preserving existing results
+    (
+        step2
+        | click("search-btn")
+        | expect_changed("status.children", "kept-status")
+        | expect_unchanged("results-slot.children")
+        | expect("result-card.children", "result-1")
+    )
+```
+
+### Diagnostic Failure Traces (`FlowAssertionError`)
+
+When an assertion step fails, `Flow` raises `FlowAssertionError` (a subclass of both `DashFlowError` and `AssertionError` so pytest displays it cleanly) with the exact failing step, expected vs. actual values, active page path, and a **full numbered trace** of every prior step and callback output:
+
+```text
+FlowAssertionError at step 5: expect('counter-output.children', 'Clicks: 99')
+  Expected: 'Clicks: 99'
+  Actual:   'Clicks: 2'
+  Page: /counter
+  Trace:
+    1. flow('examples.app:app', path='/') -> ok
+    2. goto('/counter') -> counter-output.children='Clicks: 0'
+    3. click('counter-btn', times=1) -> counter-btn.n_clicks=1, counter-output.children='Clicks: 1'
+    4. click('counter-btn', times=1) -> counter-btn.n_clicks=2, counter-output.children='Clicks: 2'
+    5. expect('counter-output.children', 'Clicks: 99') -> FAILED
+```
+
+For both humans reading CI logs and agents iterating on code, you immediately see *where* the state diverged without re-running under a debugger.
+
+---
+
+## What the State-Simulation Engine Verifies Under the Hood
+
+Whether you run tests with `dash_flow` or drive the app from the CLI, the core engine faithfully models Dash's client/server loop:
+
+1. **Real Dash endpoints**: Sends real requests to `/_dash-layout`, `/_dash-dependencies`, and `/_dash-update-component` (via Flask's `test_client()` in-process or `urllib` over HTTP).
+2. **Cascading callbacks & `ctx.triggered_id`**: When setting `A` updates `B`, any callback listening to `B` runs automatically with exact `changedPropIds` (so `dash.ctx.triggered_id` sees `B`, not `A`).
+3. **Infinite loop protection**: Cascading propagation stops and raises `CallbackCycleError` when cascades exceed `max_cascade_steps` (defaults to `50`, configurable via `DASH_FLOW_MAX_CASCADE_STEPS` or `[tool.dash-flow]`).
+4. **`prevent_initial_call` semantics**: On initial load, `goto(...)`, and `reset()`, callbacks with `prevent_initial_call=False` whose inputs live on the active page run automatically (along with their cascades), while `prevent_initial_call=True` callbacks are skipped.
+5. **`PreventUpdate` vs. `no_update` vs. `None`**:
+   - HTTP `204` (`PreventUpdate`) aborts downstream cascades and keeps prior state intact.
+   - `dash.no_update` omits individual properties from the response so they stay unchanged, while an explicit `None` updates the property and triggers downstream callbacks.
+6. **Dynamic `children` overlay**: When a callback writes `children` (text, a component dict, or a list of components), `overlay_tree(...)` parses and mounts the new `ComponentNode` subtree into the session layout so subsequent snapshots, lookups, and clicks can target newly created IDs immediately.
+7. **`allow_duplicate=True` & default props**: Strips Dash's `@hash` duplicate-output suffixes cleanly, resolves exact output IDs first before substring matching, and fills missing `n_clicks` props with `0` so agents and tests never have to guess starting click counts.
+
+---
+
+## The `dash-flow` (`dflow`) CLI
+
+### Target Resolution
+
+By default, `dash-flow` imports `app` from `./app.py` (or uses `DASH_FLOW_APP` / `[tool.dash-flow].app`). You can target any app on the CLI (flags accepted either before or after the subcommand):
 
 ```sh
-dij serve --app examples.app:app         # start the daemon (idempotent)
-dij set counter-btn.n_clicks=1           # remembered in the session...
-dij snapshot --path /counter             # ...so the UI now shows "Clicks: 1"
-dij invoke --output counter-output.children   # uses remembered input values
-dij session                              # what the session remembers
+dash-flow snapshot --path /data --app examples.app:app      # Module path:variable
+dflow snapshot --path /data --app path/to/app.py:app        # File path:variable (using `dflow` alias)
+dflow snapshot --path /counter --url http://localhost:8050
+```
+
+Or configure `DASH_FLOW_APP` / `DASH_FLOW_URL` in your environment (or `[tool.dash-flow]` in `pyproject.toml`) so flags can be omitted:
+
+```sh
+export DASH_FLOW_URL=http://localhost:8050
+dflow snapshot --path /counter
+```
+
+> Note: `--app` and `--url` cannot be passed together on the CLI (`ParseError`). Passing `--app` on the CLI overrides a configured `DASH_FLOW_URL`.
+
+---
+
+## Execution Modes
+
+### 1. In-Process Mode (Default)
+
+When no daemon is running and `--url` / `DASH_FLOW_URL` is unset, `dash-flow` imports the app in-process, runs the command against `app.server.test_client()`, prints JSON, and exits. Each invocation is stateless and starts from the layout's initial defaults. On stderr, `dash-flow` prints a one-line notice (`dash-flow: no daemon for ...; running in-process (dash-flow serve to start one)`), leaving `stdout` pure JSON (pass `-q`/`--quiet` to suppress notices).
+
+### 2. Stateful Daemon Mode (`dash-flow serve`)
+
+In-process calls are stateless. Start a background daemon with `dash-flow serve` to keep the app up and maintain a **session** (`SessionState`)—the client-side `id.prop` state a browser tab would hold:
+
+```sh
+dash-flow serve --app examples.app:app              # Start daemon (idempotent)
+dash-flow set counter-btn.n_clicks=1                # Auto-attaches; updates session state
+dash-flow snapshot --path /counter                  # Reflects remembered state ("Clicks: 1")
+dash-flow invoke --output counter-output.children   # Uses remembered input values
+dash-flow session                                   # Show remembered overrides as JSON
 # {"counter-btn.n_clicks": 1, "counter-output.children": "Clicks: 1"}
-dij session reset                        # back to the layout's values
-dij serve --status                       # pid, port, since, fingerprint
-dij serve --stop
+dash-flow session reset                             # Reset session back to initial layout
+dash-flow serve --status                            # JSON with pid, port, started_at, fingerprint
+dash-flow serve --stop                              # Shut down the daemon cleanly
 ```
 
-Why this matters for agents: `dij` can now test **multi-step interactions**.
-Clicking a button accumulates (`n_clicks=1`, then `2`), a `set` sticks for later
-commands, and `snapshot` shows what the app would really render after those
-steps — which in-process one-shot runs (or Dash's stateless server) cannot do.
-`set` records its input and the outputs it caused; `invoke --set` records only
-the explicit values; `explore` records nothing.
+Key daemon behaviors:
+- **Zero extra flags**: Every `dash-flow` command (except `serve` itself) automatically detects and connects to the daemon for that app spec. If the daemon dies, commands seamlessly fall back to in-process execution.
+- **Automatic source reload on edit**: Whenever you edit app source files, the daemon reloads the app in place, resets the session, and prints `dash-flow: app source changed; daemon reloaded and reset the session` on `stderr`. You never get stale answers or need to restart manually.
+- **Session recording rules**:
+  - `dash-flow set`: records both the input change and all resulting callback outputs (including cascading outputs and dynamic children).
+  - `dash-flow invoke --set ...`: records only the explicit `--set` input values.
+  - `dash-flow explore`: records nothing (safe read-only sweep across options).
+- **Isolated per-app state**: Socket/PID metadata and logs live in `$XDG_RUNTIME_DIR/dash-flow/` (or `<tempdir>/dash-flow-<uid>/`), keyed by app spec, so multiple apps can be served concurrently.
 
-The daemon also watches the app's source files. Before every command it
-re-checks a fingerprint of the source; when it changed, the daemon reloads the
-app in place, resets the session, and says so on stderr:
-`dij: app source changed; daemon reloaded and reset the session`. A stale
-answer is never returned, and you never restart the daemon by hand after
-touching code.
+### 3. Attach Mode (`--url` / `DASH_FLOW_URL`)
 
-State lives in `$XDG_RUNTIME_DIR/dij/` (one small JSON file per app spec); two
-apps can be served at once. If the daemon dies, the next command falls back to
-in-process automatically. `dij serve` is the one command that never attaches to
-its own daemon.
+Point `--url` (or `DASH_FLOW_URL`) at any already-running Dash server (`python app.py`, Gunicorn, Docker container, etc.) and `dash-flow` speaks to it over HTTP:
 
-## What the output means
+```sh
+python examples/app.py &
+export DASH_FLOW_URL=http://localhost:8050
+dflow snapshot --path /counter
+dflow set data-dropdown.value=margin
+dflow explore data-dropdown.value
+```
 
-**pages** — a JSON list of paths: `["/", "/counter", "/data"]`.
+In attach mode, page paths are discovered by crawling `href` links across layouts. Because a running Dash server does not expose Python's `dash.page_registry`, `dash-flow pages` and `dash-flow health` require `--app` (in-process/daemon).
 
-**snapshot (tree, the default)** — the page as nested JSON. Noise (styles, class
-names, namespaces) is removed. Each component shows its `type`, its `id` if it has
-one, its simple props (`value`, `options`, …), and its wiring:
+---
 
-- `triggers`: props of this component that start callbacks, and what they
-  update (`{"on": "n_clicks", "updates": ["counter-output.children"]}`)
-- `updated_by`: props of this component that callbacks write, and what causes
-  them (`{"prop": "children", "from": ["counter-btn.n_clicks"]}`)
+## Configuration (`pyproject.toml` & Environment Variables)
 
-**snapshot (flat)** — the same information as one entry per component, with a
-`role` (`input`, `output`, `state`, or `static`) and `updated_props` for outputs.
+`dash-flow` loads configuration with clear precedence:
 
-Add `--frontend` when you are working on how the app looks: it keeps the
-`style` and `className` props that the default snapshot strips as noise.
-`n_clicks`-style props get their starting value (`0`) filled in so an agent
-never has to guess it.
+**CLI flags > `DASH_FLOW_*` environment variables > `[tool.dash-flow]` in `pyproject.toml` > defaults**
 
-**callbacks** — one entry per callback: `output`, `inputs`, `state`, and
-`input_values` — the values each input can take, read from its `options` prop.
-Callbacks `dij` cannot run (clientside, pattern matching) are marked in `notes`.
+Example `pyproject.toml`:
 
-**invoke** — the callback's actual output, exactly as the app would render it:
-`{"data-graph": {"figure": {...}}}`.
+```toml
+[tool.dash-flow]
+app = "examples.app:app"
+max_cascade_steps = 50
+http_timeout = 30.0
+daemon_startup_timeout = 15.0
+daemon_call_timeout = 300.0
+quiet = false
+health_strict = false
+compact = false
+```
 
-**set** — change one input and see exactly what changed. Runs every callback the
-change triggers and reports, per output prop, whether it changed and what it is
-now (`before` is included for simple values like text; the full new value is
-always in `after`):
+| Setting (`[tool.dash-flow]`) | Environment Variable | Default | Description |
+|---|---|---|---|
+| `app` | `DASH_FLOW_APP` | `./app.py:app` | Default app module/file spec (`pkg.mod:app` or `path/to/app.py:app`). Also used by zero-arg `dash_flow()`. |
+| `url` | `DASH_FLOW_URL` | `None` | Default running server URL for attach mode. |
+| `max_cascade_steps` | `DASH_FLOW_MAX_CASCADE_STEPS` | `50` | Maximum cascading callback steps before raising `CallbackCycleError` (`>= 1`). |
+| `http_timeout` | `DASH_FLOW_HTTP_TIMEOUT` | `30.0` | HTTP request timeout in seconds for attach mode (`> 0`). |
+| `daemon_startup_timeout` | `DASH_FLOW_DAEMON_STARTUP_TIMEOUT` | `15.0` | Seconds `dash-flow serve` waits for the daemon to become ready (`> 0`). |
+| `daemon_call_timeout` | `DASH_FLOW_DAEMON_CALL_TIMEOUT` | `300.0` | Seconds a CLI call waits for a daemon response (`> 0`). |
+| `quiet` | `DASH_FLOW_QUIET` | `false` | Suppress informational notices on `stderr` (errors are still printed). |
+| `health_strict` | `DASH_FLOW_HEALTH_STRICT` | `false` | Treat `health` warnings as failures (`"ok": false`, exit `1`). |
+| `compact` | `DASH_FLOW_COMPACT` | `false` | Emit single-line compact JSON instead of indented JSON. |
+| — | `XDG_RUNTIME_DIR` | system temp dir | Base directory for daemon runtime state/logs (`$XDG_RUNTIME_DIR/dash-flow/`). |
+
+Invalid config values, malformed `pyproject.toml` syntax, or unknown keys in `[tool.dash-flow]` raise `ConfigError`.
+
+---
+
+## CLI Command Reference & Output Formats
+
+Global flags accepted before or after any subcommand: `--app MODULE:VAR`, `--url URL`, `-q`/`--quiet`, `--compact`.
+
+| Command | Purpose | Works over `--url`? |
+|---|---|---|
+| `dash-flow pages` | List registered page paths (`["/", ...]`) | No (`--app` only) |
+| `dash-flow snapshot` | Render a page's UI tree or flat component table with callback wiring | Yes |
+| `dash-flow callbacks` | List every callback's inputs, state, output, known option values, and notes | Yes |
+| `dash-flow set ID.PROP=VALUE` | Change one input, run triggered & cascading callbacks, and diff outputs | Yes |
+| `dash-flow explore ID.PROP` | Try every known option of an input and collect all outputs | Yes |
+| `dash-flow invoke --output OUT` | Run a single callback (optionally with `--set`) and print raw response | Yes |
+| `dash-flow health [--strict]` | Run structural integrity checks; exits `1` on `"fail"` (or `"warn"` with `--strict`) | No (`--app` only) |
+| `dash-flow session [show\|reset]` | Inspect or clear daemon session state | No (daemon only) |
+| `dash-flow serve [--status\|--stop]` | Start, inspect, or stop the background daemon | No (`--app` only) |
+
+### `dash-flow pages`
+
+Returns a sorted JSON array of registered page paths:
+
+```json
+[
+  "/",
+  "/counter",
+  "/data"
+]
+```
+
+### `dash-flow snapshot [--path PATH] [--format tree|flat] [--frontend]`
+
+- **Default (`--format tree`)**: Nested UI tree stripped of noisy props (`style`, `className`, `class_name`, `loading_state`, `persistence`, `key`, `n_clicks_timestamp`, etc.), with `n_clicks` filled in (`0`) and callback wiring attached:
+  - `triggers`: `[{"on": "<prop>", "updates": ["<id.prop>", ...]}]`
+  - `updated_by`: `[{"prop": "<prop>", "from": ["<id.prop>", ...]}]`
+
+Example (`dash-flow snapshot --path /data --app examples.app:app`):
 
 ```json
 {
-  "changed": {"data-dropdown.value": {"from": "growth", "to": "margin"}},
+  "type": "Div",
+  "children": [
+    { "type": "H1", "text": "Data" },
+    { "type": "P", "text": "Pick a metric to plot." },
+    {
+      "type": "Dropdown",
+      "id": "data-dropdown",
+      "options": ["growth", "margin"],
+      "value": "growth",
+      "clearable": false,
+      "triggers": [
+        { "on": "value", "updates": ["data-graph.figure"] }
+      ]
+    },
+    {
+      "type": "Graph",
+      "id": "data-graph",
+      "updated_by": [
+        { "prop": "figure", "from": ["data-dropdown.value"] }
+      ]
+    }
+  ]
+}
+```
+
+- **Flat (`--format flat`)**: One object per component that has a string `id`, classified by `role` (`"input"`, `"output"`, `"input,output"`, `"state"`, or `"static"`), plus `callbacks` and `updated_props`:
+
+```json
+[
+  {
+    "id": "data-dropdown",
+    "type": "Dropdown",
+    "role": "input",
+    "options": ["growth", "margin"],
+    "value": "growth",
+    "clearable": false,
+    "callbacks": ["data-graph.figure"]
+  },
+  {
+    "id": "data-graph",
+    "type": "Graph",
+    "role": "output",
+    "callbacks": ["data-graph.figure"],
+    "updated_props": ["figure"]
+  }
+]
+```
+
+- **Frontend (`--frontend`)**: Retains `style`, `className`, and `class_name` props when inspecting or adjusting visual styling.
+
+### `dash-flow callbacks`
+
+Lists every registered callback with `output`, `inputs`, `state`, `input_values` (extracted from component `options`/`values` props), `notes` (e.g., clientside or pattern-matching warnings), and `clientside`:
+
+```json
+[
+  {
+    "output": "data-graph.figure",
+    "inputs": [{ "id": "data-dropdown", "prop": "value" }],
+    "state": [],
+    "input_values": {
+      "data-dropdown.value": ["growth", "margin"]
+    },
+    "clientside": false
+  },
+  {
+    "output": "_pages_dummy.children",
+    "inputs": [{ "id": "_pages_store", "prop": "data" }],
+    "state": [],
+    "notes": ["clientside: cannot be run by dash-flow"],
+    "clientside": true
+  }
+]
+```
+
+### `dash-flow set ID.PROP=VALUE`
+
+Parses `VALUE` as JSON when valid (`3` -> `3`, `true` -> `True`, `["a","b"]` -> `["a", "b"]`) and falls back to a raw string (`margin` -> `"margin"`). Runs every triggered callback and downstream cascade, then reports what changed (`before` is included for scalar values):
+
+```json
+{
+  "changed": {
+    "data-dropdown.value": { "from": "growth", "to": "margin" }
+  },
   "outputs": [
-    {"output": "data-graph.figure", "id": "data-graph", "prop": "figure",
-     "changed": true, "after": {"data": [...], "layout": {...}}}
+    {
+      "output": "data-graph.figure",
+      "id": "data-graph",
+      "prop": "figure",
+      "changed": true,
+      "after": {
+        "data": ["..."],
+        "layout": {
+          "title": "Profit margin (%)",
+          "legend": { "orientation": "h" },
+          "yaxis": { "ticksuffix": "%" }
+        }
+      }
+    }
   ],
   "not_run": []
 }
 ```
 
-`not_run` lists callbacks the change triggers but `dij` cannot run (clientside,
-pattern matching).
+### `dash-flow explore ID.PROP`
 
-**explore** — try every option of one input and collect all outputs in one go:
+Reads selectable values from the component's `options` or `values` prop and runs every triggered callback once per option:
 
 ```json
 [
-  {"set": {"data-dropdown.value": "growth"}, "outputs": {"data-graph.figure": {...}}, "not_run": []},
-  {"set": {"data-dropdown.value": "margin"}, "outputs": {"data-graph.figure": {...}}, "not_run": []}
+  {
+    "set": { "data-dropdown.value": "growth" },
+    "outputs": { "data-graph.figure": { "data-graph": { "figure": { "...": "..." } } } },
+    "not_run": []
+  },
+  {
+    "set": { "data-dropdown.value": "margin" },
+    "outputs": { "data-graph.figure": { "data-graph": { "figure": { "...": "..." } } } },
+    "not_run": []
+  }
 ]
 ```
 
-Inputs without a known set of options (like a button's click count) report an
-error instead: `no options known for counter-btn.n_clicks`.
+If the property has no known options (such as `counter-btn.n_clicks`), `dash-flow explore` exits non-zero with `error: no options known for counter-btn.n_clicks`.
 
-**health** — one line per check (`ok`, `warn`, `fail`); exit code 1 if anything
-failed, so it can gate a build:
+### `dash-flow invoke --output ID.PROP [--set ID.PROP=VALUE ...]`
 
-```
-ok    app imports and has a layout
-ok    3 pages load: /, /counter, /data
-ok    every callback input/output id exists on a page
-ok    no duplicate ids on a page
-ok    every input has a knowable starting value
-warn  clientside callbacks cannot be run by dij: _pages_dummy.children
-```
-
-## Why not just use Dash's JSON directly?
-
-You can — `dij` is built on it. But on its own the raw JSON leaves work for the
-agent every single time. `dij` does that work once, in code:
-
-| With raw Dash JSON | With `dij` |
-|---|---|
-| Layout is only the shell. To see a page you must hand-build a multi-output callback request with the right pathname. | `--path /data` does the navigation for you. |
-| Layout is noisy (styles, class names, namespaces, deep nesting). | Noise removed; only meaningful props kept. |
-| Layout doesn't say which components are inputs or outputs. You cross-reference the dependencies list by hand. | Each component is marked `input`, `output`, or both, with the callbacks it's wired to. |
-| Props with default values are missing from the layout (e.g. `n_clicks`). You guess the starting value. | Missing props are filled in with their defaults. |
-| Building a "run this callback" request is fiddly. I got a 500 doing it by hand. | One flag: `--set data-dropdown.value=margin`. |
-| Health is a plain "OK". It does not check pages, ids, or callbacks. | `health` loads every page and checks every callback reference. |
-| Clientside callbacks fail with a confusing error when run. | Flagged up front as "cannot run". |
-
-## How it works
-
-Dash apps already speak JSON over HTTP: `_dash-layout`, `_dash-dependencies`, and
-`_dash-update-component`. `dij` loads your app module and calls those endpoints on
-the app's own Flask server with a test client — no browser, no running server, no
-network. Running a callback is a real POST to the real endpoint, so results are
-exactly what a browser would get.
-
-## Scope of v1
-
-In: load the app directly from Python, pages, snapshot, callbacks, invoke, health.
-Out (later): talking to a running server over HTTP, computing every possible app
-state, running pattern-matching callbacks (`MATCH`/`ALL`), Playwright.
-
-## Tests
+Runs a specific callback (matching `--output` exactly first, then by substring) using current layout/session values for any unspecified inputs/state, and outputs the raw Dash response:
 
 ```sh
+dash-flow invoke --output counter-output.children --set counter-btn.n_clicks=3 --app examples.app:app
+```
+
+```json
+{
+  "counter-output": {
+    "children": "Clicks: 3"
+  }
+}
+```
+
+### `dash-flow health [--strict]`
+
+Runs 6 structural checks across the app and exits with code **`1`** if any check has `"status": "fail"` (or `"warn"` when `--strict` / `DASH_FLOW_HEALTH_STRICT` is set), making it ideal for pre-commit hooks, agent edit loops, and CI gates:
+
+1. App imports and defines a `layout`
+2. Every registered page loads without errors (warns on single-page apps)
+3. Every callback `Input`, `State`, and `Output` ID exists on a page (excluding Dash's internal `_pages_*` IDs)
+4. No duplicate component IDs exist on any page
+5. Every callback input (other than `n_clicks`) has a knowable starting value in the layout
+6. Flags any clientside callbacks that `dash-flow` cannot execute headlessly (`warn`)
+
+Example output (`dash-flow health --app examples.app:app`):
+
+```json
+{
+  "ok": true,
+  "checks": [
+    { "status": "ok", "message": "app imports and has a layout" },
+    { "status": "ok", "message": "3 pages load: /, /counter, /data" },
+    { "status": "ok", "message": "every callback input/output id exists on a page" },
+    { "status": "ok", "message": "no duplicate ids on a page" },
+    { "status": "ok", "message": "every input has a knowable starting value" },
+    {
+      "status": "warn",
+      "message": "clientside callbacks cannot be run by dash-flow: _pages_dummy.children"
+    }
+  ]
+}
+```
+
+---
+
+## CLI Piping & Shell Automation (`jq`)
+
+Because `dash-flow` keeps `stdout` strictly valid JSON and sends operational notices/errors to `stderr` (with `-q`/`--quiet` and `--compact` for even cleaner CI logs), it composes cleanly in shell pipelines and CI scripts:
+
+```sh
+# 1. Gate a CI build or pre-commit check on app health
+dflow -q health --app examples.app:app | jq -e '.ok'
+
+# 2. List all interactive input components on a page
+dflow -q snapshot --path /data --format flat --app examples.app:app \
+  | jq '[.[] | select(.role == "input") | {id, type, value, options}]'
+
+# 3. Verify every dropdown option produces a figure title and 3 traces
+dflow -q explore data-dropdown.value --app examples.app:app \
+  | jq '[.[] | {
+      option: .set["data-dropdown.value"],
+      title: .outputs["data-graph.figure"]["data-graph"].figure.layout.title,
+      traces: (.outputs["data-graph.figure"]["data-graph"].figure.data | length)
+    }]'
+
+# 4. Assert a callback changed a specific output prop in a shell script
+dflow -q set counter-btn.n_clicks=3 --app examples.app:app \
+  | jq -e '.outputs[] | select(.id == "counter-output" and .changed == true and .after == "Clicks: 3")'
+
+# 5. Audit callbacks that dash-flow cannot execute headlessly (clientside / pattern-matching)
+dflow -q callbacks --app examples.app:app \
+  | jq '[.[] | select(.notes != null) | {output, notes}]'
+```
+
+---
+
+## Why Not Just Use Dash's Raw JSON Directly?
+
+You can—`dash-flow` is built on `/_dash-layout`, `/_dash-dependencies`, and `/_dash-update-component`—but on its own the raw JSON leaves repeated manual work on every inspection or test:
+
+| With raw Dash JSON | With `dash-flow` |
+|---|---|
+| `/_dash-layout` only returns the app shell on multi-page apps; you must hand-build a `_pages_content` callback POST with `_pages_location` to view a page. | `--path /data` or `goto("/data")` handles navigation automatically. |
+| Raw layout JSON includes styles, class names, namespaces, and framework props. | Noise is stripped by default; pass `--frontend` when inspecting `style`/`className` props. |
+| Layout JSON does not show which components are inputs, state, or outputs; you must cross-reference `/_dash-dependencies` by hand. | Each component is annotated with `triggers`, `updated_by`, `role`, and `input_values`. |
+| Props with default values (such as `n_clicks`) can be omitted from raw layout JSON. | Missing `n_clicks` props are filled in as `0` automatically. |
+| `/_dash-update-component` is stateless and executes one callback per POST. | `SessionState` (`dash-flow serve` / `Flow`) remembers prior inputs/outputs, propagates cascades with `changedPropIds`, and mounts dynamic `children`. |
+| `/_dash-layout` does not validate cross-page callback IDs, duplicates, or starting values. | `dash-flow health` loads every registered page and verifies component IDs, duplicates, and starting values (exiting `1` on failure). |
+| Clientside and pattern-matching callbacks cannot be invoked directly over `/_dash-update-component`. | Flagged up front in `dash-flow callbacks`, `dash-flow health`, `not_run`, and `Flow.last_not_run`. |
+
+---
+
+## Programmatic Python API & Typed Errors
+
+Beyond the CLI and `dash_flow.testing`, you can embed `dash-flow` directly into custom scripts, dashboards, or verification tools:
+
+```python
+from dash_flow import AppSession, load_app, session
+from dash_flow.health import has_failures, run_checks
+from dash_flow.invoke import apply_set, explore, invoke
+from dash_flow.layout import snapshot
+from dash_flow.load import attach, from_app
+
+# Load in-process or attach to a running server
+app = load_app("examples.app:app")
+sess: AppSession = from_app(app)  # or session("examples.app:app") / attach("http://localhost:8050")
+
+# Run health checks programmatically
+checks = run_checks(sess)
+assert not has_failures(checks)
+
+# Inspect layout & simulate interactions
+tree_view = snapshot(sess.page_layout("/data"), sess.dependencies(), fmt="tree")
+set_result = apply_set(sess, "data-dropdown.value=margin", path="/data")
+all_options = explore(sess, "data-dropdown.value")
+```
+
+All expected failures raise typed subclasses of `DashFlowError` from `dash_flow.errors`:
+
+| Exception | Meaning |
+|---|---|
+| `DashFlowError` | Base exception for all expected `dash-flow` errors |
+| `ConfigError` | Invalid configuration in `DASH_FLOW_*` env vars or `[tool.dash-flow]` |
+| `AppLoadError` | Failed to locate, import, or reload a Dash app |
+| `TransportError` | Failed HTTP/test-client call or non-200 Dash endpoint error |
+| `ParseError` | Malformed Dash payload or invalid CLI/prop specification |
+| `CallbackNotFoundError` | Requested callback output does not exist or is ambiguous |
+| `CallbackNotRunnableError` | Callback cannot be executed headlessly (clientside or pattern matching) |
+| `OptionsNotFoundError` | Component property has no selectable `options`/`values` list |
+| `DaemonError` | Failed to start, reach, or communicate with the `dash-flow serve` daemon |
+| `CallbackCycleError` | Cascading callbacks exceeded `max_cascade_steps` |
+| `FlowAssertionError` | A `Flow` assertion step failed (inherits `DashFlowError` and `AssertionError`) |
+
+---
+
+## Known Limitations
+
+- **Clientside callbacks**: JavaScript callbacks (`clientside_function`) require a JS runtime and cannot be executed by `dash-flow`. They are flagged in `dash-flow callbacks`, `dash-flow health` (`warn`), `not_run`, and `Flow.last_not_run`.
+- **Pattern-matching callbacks (`MATCH`, `ALL`, `ALLSMALLER`)**: Wildcard callback IDs are surfaced in `callbacks` notes and skipped in `not_run` / `last_not_run`.
+- **Visual / browser-only behavior**: Computed CSS, responsive layout geometry, and custom browser JS require a real browser; use `dash-flow snapshot --frontend` when you need `style`/`className` props.
+- **Attach mode (`--url`) metadata**: Because a running Dash server does not expose `dash.page_registry`, `dash-flow pages` and `dash-flow health` require `--app`.
+
+---
+
+## Development & Contributing
+
+Try `dash-flow` against the multi-page example app in [`examples/app.py`](examples/app.py) (`/` home, `/counter`, `/data`):
+
+```sh
+uv sync
+uv run dash-flow health --app examples.app:app
+uv run dflow snapshot --path /counter --app examples.app:app
+```
+
+Before submitting changes, run the full type-check, lint/format, and test suite:
+
+```sh
+uv run ty check --no-progress --fix
+uv run ruff check --fix . && uv run ruff format --check .
 uv run pytest
 ```
 
-The saved JSON in `tests/snapshots/` records what good output looks like. If you
-change the output format on purpose, regenerate with:
+If you intentionally change CLI JSON output formatting, regenerate the golden snapshots in `tests/snapshots/` with:
 
 ```sh
-DIJ_UPDATE_SNAPSHOTS=1 uv run pytest tests/test_cli.py
+DASH_FLOW_UPDATE_SNAPSHOTS=1 uv run pytest tests/test_cli.py
 ```
-
-## Primitives and what to build next
-
-Each command is one small building block: Load (`--app`), List pages, Navigate
-(`--path`), Read (`snapshot`), Wiring (`callbacks`), Act (`invoke`, `set`,
-`explore`), Verify (`health`). Future candidates: `--url` (talk to a running
-server over HTTP instead of loading in-process), `screenshot` (Playwright, for
-visual checks).

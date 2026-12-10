@@ -6,17 +6,17 @@ from dataclasses import dataclass
 from urllib import error as url_error
 from urllib import request as url_request
 
-from dash_interaction_json.daemon.discovery import state_path
-from dash_interaction_json.daemon.protocol import (
-    CALL_TIMEOUT,
+from dash_flow.config import Config
+from dash_flow.daemon.discovery import state_path
+from dash_flow.daemon.protocol import (
     Command,
     DaemonConnection,
     DaemonInfo,
     Request,
     Response,
 )
-from dash_interaction_json.errors import DaemonError
-from dash_interaction_json.load import HttpResult
+from dash_flow.errors import DaemonError
+from dash_flow.load import HttpResult
 
 PING_TIMEOUT = 0.5
 
@@ -27,22 +27,23 @@ class HttpDaemonConnection:
 
     info: DaemonInfo
 
-    def call(self, request: Request, *, timeout: float = CALL_TIMEOUT) -> Response:
+    def call(self, request: Request, *, timeout: float | None = None) -> Response:
         raw = self.post(request.model_dump_json().encode(), timeout=timeout)
         if raw.status_code != 200:
             detail = raw.data.decode(errors="replace")[:300]
             raise DaemonError(f"daemon returned {raw.status_code}: {detail}")
         return Response.model_validate_json(raw.data)
 
-    def post(self, data: bytes, *, timeout: float = CALL_TIMEOUT) -> HttpResult:
+    def post(self, data: bytes, *, timeout: float | None = None) -> HttpResult:
+        effective_timeout = timeout if timeout is not None else Config.load().daemon_call_timeout
         request = url_request.Request(
-            f"http://127.0.0.1:{self.info.port}/dij",
+            f"http://127.0.0.1:{self.info.port}/dash-flow",
             data=data,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with url_request.urlopen(request, timeout=timeout) as response:
+            with url_request.urlopen(request, timeout=effective_timeout) as response:
                 return HttpResult(response.status, response.read())
         except url_error.HTTPError as error:
             return HttpResult(error.code, error.read())

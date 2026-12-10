@@ -1,13 +1,13 @@
 """Minimal pure-Python pipe DSL and pytest fixture for Dash workflow tests."""
 
-from dash_interaction_json.testing.flow import (
-    DijAppFactory,
+from dash_flow.testing.flow import (
+    DashFlowFactory,
     Flow,
     Step,
     StepRecord,
     flow,
 )
-from dash_interaction_json.testing.steps import (
+from dash_flow.testing.steps import (
     Matcher,
     check,
     click,
@@ -23,7 +23,7 @@ from dash_interaction_json.testing.steps import (
 )
 
 __all__ = [
-    "DijAppFactory",
+    "DashFlowFactory",
     "Flow",
     "Matcher",
     "Step",

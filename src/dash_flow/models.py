@@ -13,7 +13,7 @@ from typing import NewType, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from dash_interaction_json.errors import ParseError
+from dash_flow.errors import ParseError
 
 ComponentId = NewType("ComponentId", str)
 

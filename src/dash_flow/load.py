@@ -24,14 +24,15 @@ import dash
 from flask.testing import FlaskClient
 from werkzeug.test import TestResponse
 
-from dash_interaction_json.errors import (
+from dash_flow.config import Config
+from dash_flow.errors import (
     AppLoadError,
     CallbackNotFoundError,
-    DijError,
+    DashFlowError,
     ParseError,
     TransportError,
 )
-from dash_interaction_json.models import (
+from dash_flow.models import (
     CallbackBody,
     CallbackResponse,
     CallbackSpec,
@@ -89,6 +90,7 @@ class _HttpTransport:
     """Attached: real HTTP to a running Dash server."""
 
     base_url: str
+    timeout: float = 30.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_url", self.base_url.rstrip("/"))
@@ -105,7 +107,7 @@ class _HttpTransport:
             self.base_url + path, data=data, headers=headers, method=method
         )
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return HttpResult(response.status, response.read())
         except urllib.error.HTTPError as error:
             return HttpResult(error.code, error.read())
@@ -244,7 +246,7 @@ class AppSession:
             else:
                 try:
                     tree = self.page_layout(path)
-                except DijError as error:
+                except DashFlowError as error:
                     logger.warning("skipping unreachable page %s: %s", path, error)
                     continue
             found.append(path)
@@ -293,24 +295,25 @@ def load_app(spec: str | None = None) -> dash.Dash:
     """Import the app and return its Dash instance.
 
     `spec` is "module:variable" or "path/to/file.py:variable".
-    Default: `app.py` in the current folder, variable `app`.
+    Default: `DASH_FLOW_APP` / `[tool.dash-flow].app`, else `app.py` in the current folder.
     """
+    effective_spec = spec if spec is not None else Config.load().app
     variable = "app"
-    if spec and ":" in spec:
-        spec, _, variable = spec.rpartition(":")
-    if not spec:
+    if effective_spec and ":" in effective_spec:
+        effective_spec, _, variable = effective_spec.rpartition(":")
+    if not effective_spec:
         if not Path("app.py").is_file():
             raise AppLoadError(
                 "no app.py in the current folder; pass --app MODULE:VAR, "
                 "e.g. --app examples.app:app"
             )
-        spec = "app.py"
+        effective_spec = "app.py"
 
-    module = _import_spec(spec)
+    module = _import_spec(effective_spec)
     obj = getattr(module, variable, None)
     if not isinstance(obj, dash.Dash):
         raise AppLoadError(
-            f"{spec}:{variable} is not a Dash app"
+            f"{effective_spec}:{variable} is not a Dash app"
             + ("" if obj is None else f" (got {type(obj).__name__})")
         )
     return obj
@@ -321,7 +324,7 @@ def _import_spec(spec: str) -> ModuleType:
     candidate = Path(spec)
     if candidate.suffix == ".py" or candidate.is_file():
         return _import_file(candidate)
-    # Module-style spec: the app's folder must be importable even when dij
+    # Module-style spec: the app's folder must be importable even when dash-flow
     # runs from an installed console script.
     cwd = str(Path.cwd())
     if cwd not in sys.path:
@@ -331,7 +334,7 @@ def _import_spec(spec: str) -> ModuleType:
 
 def _import_file(path: Path) -> ModuleType:
     path = path.resolve()
-    module_name = f"dij_user_app_{path.stem}"
+    module_name = f"dash_flow_user_app_{path.stem}"
     parent = str(path.parent)
     if parent not in sys.path:
         sys.path.insert(0, parent)
@@ -354,6 +357,7 @@ def session(spec: str | None = None) -> AppSession:
     return from_app(load_app(spec))
 
 
-def attach(url: str) -> AppSession:
+def attach(url: str, *, timeout: float | None = None) -> AppSession:
     """Connect to a running Dash server over HTTP."""
-    return AppSession(client=_HttpTransport(url))
+    effective_timeout = timeout if timeout is not None else Config.load().http_timeout
+    return AppSession(client=_HttpTransport(url, timeout=effective_timeout))

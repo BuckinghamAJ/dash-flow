@@ -4,15 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from dash_interaction_json import callbacks as callback_graph
-from dash_interaction_json import invoke as invocations
-from dash_interaction_json import layout as layout_views
-from dash_interaction_json.daemon.protocol import Command, Request
-from dash_interaction_json.errors import DaemonError, ParseError
-from dash_interaction_json.health import has_failures, run_checks
-from dash_interaction_json.invoke import InputSetting, OutputChange
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.models import JsonValue
+from dash_flow import callbacks as callback_graph
+from dash_flow import invoke as invocations
+from dash_flow import layout as layout_views
+from dash_flow.daemon.protocol import Command, Request
+from dash_flow.errors import DaemonError, ParseError
+from dash_flow.health import has_failures, run_checks
+from dash_flow.invoke import InputSetting, OutputChange
+from dash_flow.load import AppSession
+from dash_flow.models import JsonValue
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,9 +43,9 @@ def execute(app_session: AppSession, request: Request) -> CommandOutcome:
         case Command.EXPLORE:
             return _execute_explore(app_session, request)
         case Command.HEALTH:
-            return _execute_health(app_session)
+            return _execute_health(app_session, strict=request.strict)
         case Command.SESSION:
-            raise DaemonError("session needs a running daemon; start one with `dij serve`")
+            raise DaemonError("session needs a running daemon; start one with `dash-flow serve`")
         case _:
             raise ParseError(f"unsupported command: {request.command}")
 
@@ -86,9 +86,9 @@ def _execute_explore(app_session: AppSession, request: Request) -> CommandOutcom
     return CommandOutcome(payload=[result.to_json() for result in results])
 
 
-def _execute_health(app_session: AppSession) -> CommandOutcome:
+def _execute_health(app_session: AppSession, *, strict: bool = False) -> CommandOutcome:
     checks = run_checks(app_session)
-    ok = not has_failures(checks)
+    ok = not has_failures(checks, strict=strict)
     return CommandOutcome(
         payload={
             "ok": ok,

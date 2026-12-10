@@ -10,52 +10,52 @@ import ast
 import re
 from pathlib import Path
 
-SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "dash_interaction_json"
+SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "dash_flow"
 DIVIDER_RE = re.compile(r"^\s*#\s*[-=]{3,}")
 
 # Centralized opt-out allowlists: adding an exception requires modifying this file
 # explicitly rather than slipping an inline comment into src/.
 ALLOWED_MUTABLE_DATACLASSES: frozenset[tuple[str, str]] = frozenset(
     {
-        ("dash_interaction_json/layout.py", "_RoleBuilder"),
-        ("dash_interaction_json/daemon/state.py", "DaemonState"),
+        ("dash_flow/layout.py", "_RoleBuilder"),
+        ("dash_flow/daemon/state.py", "DaemonState"),
     }
 )
 
 ALLOWED_EXTRA_MODELS: frozenset[tuple[str, str]] = frozenset(
     {
-        ("dash_interaction_json/models.py", "CallbackSpec"),
-        ("dash_interaction_json/models.py", "CallbackResponse"),
+        ("dash_flow/models.py", "CallbackSpec"),
+        ("dash_flow/models.py", "CallbackResponse"),
     }
 )
 
 # Unidirectional architectural layers (lower layers must never import higher ones).
 MODULE_LAYERS: dict[str, int] = {
-    "dash_interaction_json.errors": 0,
-    "dash_interaction_json.config": 0,
-    "dash_interaction_json.models": 0,
-    "dash_interaction_json.load": 1,
-    "dash_interaction_json.layout": 1,
-    "dash_interaction_json.callbacks": 1,
-    "dash_interaction_json.invoke": 1,
-    "dash_interaction_json.health": 1,
-    "dash_interaction_json.state": 1,
-    "dash_interaction_json.commands": 2,
-    "dash_interaction_json.daemon": 2,
-    "dash_interaction_json.daemon.__main__": 2,
-    "dash_interaction_json.daemon.client": 2,
-    "dash_interaction_json.daemon.discovery": 2,
-    "dash_interaction_json.daemon.protocol": 2,
-    "dash_interaction_json.daemon.serve": 2,
-    "dash_interaction_json.daemon.server": 2,
-    "dash_interaction_json.daemon.state": 2,
-    "dash_interaction_json.testing": 2,
-    "dash_interaction_json.testing.flow": 2,
-    "dash_interaction_json.testing.steps": 2,
-    "dash_interaction_json.testing.plugin": 2,
-    "dash_interaction_json": 3,
-    "dash_interaction_json.__main__": 3,
-    "dash_interaction_json.cli": 3,
+    "dash_flow.errors": 0,
+    "dash_flow.config": 0,
+    "dash_flow.models": 0,
+    "dash_flow.load": 1,
+    "dash_flow.layout": 1,
+    "dash_flow.callbacks": 1,
+    "dash_flow.invoke": 1,
+    "dash_flow.health": 1,
+    "dash_flow.state": 1,
+    "dash_flow.commands": 2,
+    "dash_flow.daemon": 2,
+    "dash_flow.daemon.__main__": 2,
+    "dash_flow.daemon.client": 2,
+    "dash_flow.daemon.discovery": 2,
+    "dash_flow.daemon.protocol": 2,
+    "dash_flow.daemon.serve": 2,
+    "dash_flow.daemon.server": 2,
+    "dash_flow.daemon.state": 2,
+    "dash_flow.testing": 2,
+    "dash_flow.testing.flow": 2,
+    "dash_flow.testing.steps": 2,
+    "dash_flow.testing.plugin": 2,
+    "dash_flow": 3,
+    "dash_flow.__main__": 3,
+    "dash_flow.cli": 3,
 }
 
 
@@ -212,7 +212,7 @@ def test_no_cross_module_private_imports() -> None:
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
                 continue
-            if not (node.module and node.module.startswith("dash_interaction_json")):
+            if not (node.module and node.module.startswith("dash_flow")):
                 continue
             for alias in node.names:
                 if alias.name.startswith("_") and not alias.name.startswith("__"):
@@ -233,7 +233,8 @@ def test_no_bare_runtime_error() -> None:
             exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
             if isinstance(exc, ast.Name) and exc.id == "RuntimeError":
                 violations.append(
-                    f"{_rel(path)}:{node.lineno} raise a DijError subclass instead of RuntimeError"
+                    f"{_rel(path)}:{node.lineno} raise a DashFlowError subclass "
+                    "instead of RuntimeError"
                 )
     assert not violations, "\n".join(violations)
 

@@ -1,16 +1,17 @@
-"""The daemon: `dij serve` keeps the app warm; commands auto-attach."""
+"""The daemon: `dash-flow serve` keeps the app up; commands auto-attach."""
 
 import json
 import os
 from collections.abc import Iterator
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 
 import pytest
-from test_cli import APP, assert_golden, run_dij
+from test_cli import APP, assert_golden, run_cli
 
-from dash_interaction_json import cli, daemon
-from dash_interaction_json.daemon import Command, Request
+from dash_flow import cli, daemon
+from dash_flow.daemon import Command, Request, SessionAction
 
 
 def run(*argv: str) -> tuple[int, str]:
@@ -20,14 +21,26 @@ def run(*argv: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-@pytest.fixture
-def daemon_up(tmp_path, monkeypatch) -> Iterator[None]:
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    assert cli.main(["serve", "--app", APP]) == 0
+@pytest.fixture(scope="module")
+def _shared_daemon(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    runtime_dir = tmp_path_factory.mktemp("dash-flow-daemon")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+        assert run("serve", "--app", APP)[0] == 0
     try:
-        yield
+        yield runtime_dir
     finally:
-        assert cli.main(["serve", "--stop", "--app", APP]) == 0
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+            assert run("serve", "--stop", "--app", APP)[0] == 0
+
+
+@pytest.fixture
+def daemon_up(_shared_daemon: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(_shared_daemon))
+    conn = daemon.try_connect(APP)
+    assert conn is not None
+    conn.call(Request(command=Command.SESSION, session=SessionAction.RESET))
 
 
 class TestServeLifecycle:
@@ -59,16 +72,16 @@ class TestServeLifecycle:
 
 class TestAutoAttach:
     def test_snapshot_matches_golden(self, daemon_up):
-        code, out = run_dij("snapshot", "--path", "/counter", "--app", APP)
+        code, out = run_cli("snapshot", "--path", "/counter", "--app", APP)
         assert code == 0
         assert_golden("snapshot_counter_tree.json", out)
 
     def test_pages_works_via_daemon(self, daemon_up):
-        assert json.loads(run_dij("pages", "--app", APP)[1]) == ["/", "/counter", "/data"]
+        assert json.loads(run_cli("pages", "--app", APP)[1]) == ["/", "/counter", "/data"]
 
     def test_without_daemon_notices_and_runs_in_process(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-        code, out = run_dij("snapshot", "--path", "/counter", "--app", APP)
+        code, out = run_cli("snapshot", "--path", "/counter", "--app", APP)
         assert code == 0
         assert '"counter-btn"' in out
         assert "no daemon" in capsys.readouterr().err
@@ -76,32 +89,32 @@ class TestAutoAttach:
 
 class TestSessionState:
     def test_set_sticks_and_snapshot_reflects_it(self, daemon_up):
-        run_dij("set", "counter-btn.n_clicks=1", "--app", APP)
-        tree = json.loads(run_dij("snapshot", "--path", "/counter", "--app", APP)[1])
+        run_cli("set", "counter-btn.n_clicks=1", "--app", APP)
+        tree = json.loads(run_cli("snapshot", "--path", "/counter", "--app", APP)[1])
         assert tree["children"][2]["n_clicks"] == 1
         assert tree["children"][3]["text"] == "Clicks: 1"
-        assert json.loads(run_dij("session", "--app", APP)[1]) == {
+        assert json.loads(run_cli("session", "--app", APP)[1]) == {
             "counter-btn.n_clicks": 1,
             "counter-output.children": "Clicks: 1",
         }
 
     def test_invoke_uses_remembered_values(self, daemon_up):
-        run_dij("set", "counter-btn.n_clicks=2", "--app", APP)
-        out = json.loads(run_dij("invoke", "--output", "counter-output.children", "--app", APP)[1])
+        run_cli("set", "counter-btn.n_clicks=2", "--app", APP)
+        out = json.loads(run_cli("invoke", "--output", "counter-output.children", "--app", APP)[1])
         assert out == {"counter-output": {"children": "Clicks: 2"}}
 
     def test_reset_returns_to_layout_values(self, daemon_up):
-        run_dij("set", "data-dropdown.value=margin", "--app", APP)
-        run_dij("session", "reset", "--app", APP)
-        assert json.loads(run_dij("session", "--app", APP)[1]) == {}
-        tree = json.loads(run_dij("snapshot", "--path", "/data", "--app", APP)[1])
+        run_cli("set", "data-dropdown.value=margin", "--app", APP)
+        run_cli("session", "reset", "--app", APP)
+        assert json.loads(run_cli("session", "--app", APP)[1]) == {}
+        tree = json.loads(run_cli("snapshot", "--path", "/data", "--app", APP)[1])
         assert tree["children"][2]["value"] == "growth"
 
 
 class TestErrors:
     def test_explore_leaves_session_untouched(self, daemon_up):
-        run_dij("explore", "data-dropdown.value", "--app", APP)
-        assert json.loads(run_dij("session", "--app", APP)[1]) == {}
+        run_cli("explore", "data-dropdown.value", "--app", APP)
+        assert json.loads(run_cli("session", "--app", APP)[1]) == {}
 
     def test_callback_error_is_reported_and_daemon_survives(self, daemon_up):
         code, out = run("invoke", "--output", "no-such-output", "--app", APP)

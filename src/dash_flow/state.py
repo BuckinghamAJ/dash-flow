@@ -1,7 +1,7 @@
 """Shared client-side session state and layout overlay.
 
 Models what a browser tab holds (`id.prop` values) and overlays those values
-onto Dash layout trees for both `dij serve` and in-process test flows.
+onto Dash layout trees for both `dash-flow serve` and in-process test flows.
 """
 
 from __future__ import annotations
@@ -10,9 +10,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import cast
 
-from dash_interaction_json.invoke import InputSetting
-from dash_interaction_json.load import AppSession
-from dash_interaction_json.models import (
+from dash_flow.invoke import InputSetting
+from dash_flow.load import AppSession
+from dash_flow.models import (
     Children,
     ComponentNode,
     JsonValue,

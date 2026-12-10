@@ -8,15 +8,19 @@ import os
 from pathlib import Path
 from tempfile import gettempdir
 
-from dash_interaction_json.config import Config
-from dash_interaction_json.daemon.protocol import DaemonInfo
-from dash_interaction_json.errors import AppLoadError
+from dash_flow.config import Config
+from dash_flow.daemon.protocol import DaemonInfo
+from dash_flow.errors import AppLoadError
 
 
 def state_dir() -> Path:
-    """$XDG_RUNTIME_DIR/dij if set (Linux), else <tempdir>/dij-<uid>."""
-    runtime = Config.from_env().xdg_runtime_dir
-    base = runtime / "dij" if runtime is not None else Path(gettempdir()) / f"dij-{os.getuid()}"
+    """$XDG_RUNTIME_DIR/dash-flow if set (Linux), else <tempdir>/dash-flow-<uid>."""
+    runtime = Config.load().xdg_runtime_dir
+    base = (
+        runtime / "dash-flow"
+        if runtime is not None
+        else Path(gettempdir()) / f"dash-flow-{os.getuid()}"
+    )
     base.mkdir(parents=True, exist_ok=True)
     return base
 

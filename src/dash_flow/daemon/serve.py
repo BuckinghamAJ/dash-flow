@@ -1,4 +1,4 @@
-"""The `dij serve` command: start, stop, and inspect the daemon."""
+"""The `dash-flow serve` command: start, stop, and inspect the daemon."""
 
 from __future__ import annotations
 
@@ -13,10 +13,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
-from dash_interaction_json.daemon.client import try_connect
-from dash_interaction_json.daemon.discovery import log_path, state_path
-from dash_interaction_json.daemon.protocol import Command, DaemonConnection, Request
-from dash_interaction_json.load import load_app
+from dash_flow.config import Config
+from dash_flow.daemon.client import try_connect
+from dash_flow.daemon.discovery import log_path, state_path
+from dash_flow.daemon.protocol import Command, DaemonConnection, Request
+from dash_flow.load import load_app
 
 
 class ServeAction(StrEnum):
@@ -27,7 +28,7 @@ class ServeAction(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ServeResult:
-    """Structured outcome of `dij serve`, formatted and printed by the CLI."""
+    """Structured outcome of `dash-flow serve`, formatted and printed by the CLI."""
 
     exit_code: int
     stdout: str | None = None
@@ -50,7 +51,7 @@ def _start(app_spec: str) -> ServeResult:
         return ServeResult(
             exit_code=0,
             stdout=(
-                f"dij serve already running (pid {info.pid}, "
+                f"dash-flow serve already running (pid {info.pid}, "
                 f"since {info.started_at:%Y-%m-%d %H:%M:%S}, port {info.port})"
             ),
         )
@@ -65,7 +66,7 @@ def _start(app_spec: str) -> ServeResult:
                 [
                     sys.executable,
                     "-m",
-                    "dash_interaction_json.daemon",
+                    "dash_flow.daemon",
                     "--app-spec",
                     app_spec,
                     "--fd",
@@ -86,13 +87,13 @@ def _start(app_spec: str) -> ServeResult:
         )
     return ServeResult(
         exit_code=0,
-        stdout=f"dij serve started (pid {conn.info.pid})",
+        stdout=f"dash-flow serve started (pid {conn.info.pid})",
     )
 
 
 def _wait_for_ping(app_spec: str, child: subprocess.Popen[bytes]) -> DaemonConnection | None:
     """Poll until the child is serving; the state file appears only then."""
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + Config.load().daemon_startup_timeout
     while time.monotonic() < deadline:
         if (conn := try_connect(app_spec)) is not None:
             child.returncode = 0  # detached: the daemon outlives this process
@@ -124,7 +125,7 @@ def _tail_log(path: Path) -> str:
 def _stop(app_spec: str) -> ServeResult:
     conn = try_connect(app_spec)
     if conn is None:
-        return ServeResult(exit_code=1, stderr="dij serve is not running")
+        return ServeResult(exit_code=1, stderr="dash-flow serve is not running")
     try:
         conn.call(Request(command=Command.SHUTDOWN), timeout=2.0)
     except ConnectionError:
@@ -133,7 +134,7 @@ def _stop(app_spec: str) -> ServeResult:
     while state_path(app_spec).exists() and time.monotonic() < deadline:
         time.sleep(0.05)
     state_path(app_spec).unlink(missing_ok=True)
-    return ServeResult(exit_code=0, stdout="dij serve stopped")
+    return ServeResult(exit_code=0, stdout="dash-flow serve stopped")
 
 
 def _status(app_spec: str) -> ServeResult:

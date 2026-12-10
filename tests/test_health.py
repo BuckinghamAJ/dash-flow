@@ -4,9 +4,9 @@ import io
 import json
 from contextlib import redirect_stdout
 
-from dash_interaction_json import cli
-from dash_interaction_json.health import has_failures, run_checks
-from dash_interaction_json.load import session
+from dash_flow import cli
+from dash_flow.health import has_failures, run_checks
+from dash_flow.load import session
 
 BROKEN_APP = """
 import dash
