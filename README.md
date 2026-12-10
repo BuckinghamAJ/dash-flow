@@ -53,11 +53,11 @@ Benchmarked against a 4-page Dash app ([`benchmarks/app/`](https://github.com/Bu
 
 | Workload | `dash-flow` (in-process) | Playwright (Chromium) | `dash[testing]` (`dash_duo` / Selenium) |
 |---|---|---|---|
-| **Core 6-test workflow suite** | **2.91 s** (`90.9 MB` RSS) | 12.41 s (**4.3x slower**, `1,317 MB`) | 45.82 s (**15.8x slower**, `1,418 MB`) |
-| **60-test scaled suite** | **6.73 s** (`91.4 MB` RSS) | 87.26 s (**13.0x slower**, `1,408 MB`) | 422.67 s (**62.8x slower**, `1,471 MB`) |
-| **240-test heavy-load stress** | **17.86 s** (`74.4 ms/test`, `92.8 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
-| **Dense 500-pt chart (6 updates)** | **2.76 s** (`91.4 MB` RSS) | 22.95 s (**8.3x slower**, `1,357 MB`) | 65.44 s (**23.7x slower**, `1,445 MB`) |
-| **AI agent inspection (4 pages)** | **1,263 est. tokens** (`19.9 ms`, `dflow snapshot`) | 104,506 est. tokens (`1,060 ms`, DOM HTML) | — |
+| **Core 6-test workflow suite** | **2.63 s** (`91.5 MB` RSS) | 12.41 s (**4.7x slower**, `1,317 MB`) | 45.82 s (**17.5x slower**, `1,418 MB`) |
+| **60-test scaled suite** | **3.16 s** (`92.1 MB` RSS) | 87.26 s (**27.6x slower**, `1,408 MB`) | 422.67 s (**133.6x slower**, `1,471 MB`) |
+| **240-test heavy-load stress** | **5.90 s** (`24.6 ms/test`, `93.2 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
+| **Dense 500-pt chart (6 updates)** | **2.88 s** (`91.7 MB` RSS) | 22.95 s (**8.0x slower**, `1,357 MB`) | 65.44 s (**22.7x slower**, `1,445 MB`) |
+| **AI agent inspection (4 pages)** | **1,263 est. tokens** (`9.5 ms`, `dflow snapshot`) | 104,506 est. tokens (`1,060 ms`, DOM HTML) | — |
 
 > **Notes:**
 > - **240-test stress run:** Browser runs were capped at 60 tests so the harness stays practical to re-run; extrapolating linearly from the 60-test runs (`~1.45 s/test` Playwright, `~7.04 s/test` `dash_duo`), 240 tests would take ~5.8 min and ~28 min respectively.

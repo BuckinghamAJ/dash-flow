@@ -90,7 +90,7 @@ def collect_environment() -> dict[str, Any]:
         "ram_gb": round(psutil.virtual_memory().total / (1024**3), 1),
         "python": platform.python_version(),
         "dash": pkg_version("dash"),
-        "dash_flow": pkg_version("dash-flow"),
+        "dash_flow": pkg_version("python-dash-flow"),
         "playwright": pkg_version("playwright"),
         "selenium": pkg_version("selenium"),
         "chromium": _read_cmd_version(["chromium", "--version"]),

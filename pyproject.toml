@@ -1,7 +1,7 @@
 [project]
 name = "python-dash-flow"
 dynamic = ["version"]
-description = "Let an AI agent see a Dash app without a browser"
+description = "Headless inspection, stateful interaction, and pipe-driven workflow testing for Plotly Dash apps—built for both humans and AI agents."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

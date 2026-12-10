@@ -14,13 +14,13 @@ This report measures what `dash-flow` actually buys you in wall-clock speed, mem
 
 | Benchmark | `dash-flow` (in-process) | Playwright (Chromium) | `dash[testing]` (`dash_duo` / Selenium) |
 |---|---|---|---|
-| **Cold start (1 test)** | **2.70 s** (`90.8 MB`) | 5.25 s (`1.9x` slower, `1,205 MB`) | 8.53 s (`3.2x` slower, `1,310 MB`) |
-| **Core suite (6 tests)** | **2.91 s** (`90.9 MB`) | 12.41 s (`4.3x` slower, `1,317 MB`) | 45.82 s (`15.8x` slower, `1,418 MB`) |
-| **Medium suite (24 tests)** | **4.26 s** (`91.1 MB`) | 38.38 s (`9.0x` slower, `1,363 MB`) | 170.38 s (`40.0x` slower, `1,449 MB`) |
-| **Large suite (60 tests)** | **6.73 s** (`91.4 MB`) | 87.26 s (`13.0x` slower, `1,408 MB`) | 422.67 s (`62.8x` slower, `1,471 MB`) |
-| **Heavy-load stress (240 tests)** | **17.86 s** (`74.4 ms/test`, `92.8 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
-| **Dense 500-pt chart (6 updates)** | **2.76 s** (`91.4 MB`) | 22.95 s (`8.3x` slower, `1,357 MB`) | 65.44 s (`23.7x` slower, `1,445 MB`) |
-| **AI payload (4 pages total)** | **1,263 est. tokens** (`19.9 ms`, tree) | 104,506 est. tokens (`1,060 ms`, DOM HTML) | — |
+| **Cold start (1 test)** | **2.46 s** (`91.4 MB`) | 5.25 s (`2.1x` slower, `1,205 MB`) | 8.53 s (`3.5x` slower, `1,310 MB`) |
+| **Core suite (6 tests)** | **2.63 s** (`91.5 MB`) | 12.41 s (`4.7x` slower, `1,317 MB`) | 45.82 s (`17.5x` slower, `1,418 MB`) |
+| **Medium suite (24 tests)** | **2.43 s** (`91.7 MB`) | 38.38 s (`15.8x` slower, `1,363 MB`) | 170.38 s (`70.0x` slower, `1,449 MB`) |
+| **Large suite (60 tests)** | **3.16 s** (`92.1 MB`) | 87.26 s (`27.6x` slower, `1,408 MB`) | 422.67 s (`133.6x` slower, `1,471 MB`) |
+| **Heavy-load stress (240 tests)** | **5.90 s** (`24.6 ms/test`, `93.2 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
+| **Dense 500-pt chart (6 updates)** | **2.88 s** (`91.7 MB`) | 22.95 s (`8.0x` slower, `1,357 MB`) | 65.44 s (`22.7x` slower, `1,445 MB`) |
+| **AI payload (4 pages total)** | **1,263 est. tokens** (`9.5 ms`, tree) | 104,506 est. tokens (`1,060 ms`, DOM HTML) | — |
 
 Raw machine-readable results live in [`benchmarks/results.json`](../benchmarks/results.json).
 
@@ -36,7 +36,7 @@ Raw machine-readable results live in [`benchmarks/results.json`](../benchmarks/r
 | **RAM** | `31.3 GB` |
 | **Python** | `3.12.16` |
 | **Dash** | `4.5.2` |
-| **`dash-flow`** | `0.1.0` |
+| **`dash-flow`** | `0.2.1` |
 | **Playwright** | `1.65.3` |
 | **Selenium** | `4.52.0` |
 | **Browser / Driver** | `Chromium 158.0.8127.88` / `ChromeDriver 158.0.8127.88` |
@@ -81,14 +81,14 @@ Every tool runs the exact same 6 tests (parameterized by `BENCH_SCALE` across di
 
 | Scenario | Tool | Median (s) | Min – Max (s) | Time / Test (ms) | Median Peak RSS (MB) | Slowdown vs. `dash-flow` |
 |---|---|---|---|---|---|---|
-| Cold start (1 test) | `dash-flow` | **2.70** | 2.52 – 2.87 | 2,696.5 | **90.8** | 1.0x |
-| Cold start (1 test) | Playwright | 5.25 | 5.01 – 5.67 | 5,251.5 | 1,205.2 | 1.9x slower (`13.3x` RAM) |
-| Cold start (1 test) | `dash_duo` | 8.53 | 8.33 – 8.75 | 8,531.9 | 1,309.8 | 3.2x slower (`14.4x` RAM) |
-| Core suite (6 tests) | `dash-flow` | **2.91** | 2.82 – 2.91 | **484.5** | **90.9** | 1.0x |
-| Core suite (6 tests) | Playwright | 12.41 | 11.95 – 14.42 | 2,068.0 | 1,316.8 | 4.3x slower (`14.5x` RAM) |
-| Core suite (6 tests) | `dash_duo` | 45.82 | 44.64 – 46.06 | 7,635.9 | 1,418.1 | 15.8x slower (`15.6x` RAM) |
+| Cold start (1 test) | `dash-flow` | **2.46** | 2.46 – 3.04 | 2,461.8 | **91.4** | 1.0x |
+| Cold start (1 test) | Playwright | 5.25 | 5.01 – 5.67 | 5,251.5 | 1,205.2 | 2.1x slower (`13.2x` RAM) |
+| Cold start (1 test) | `dash_duo` | 8.53 | 8.33 – 8.75 | 8,531.9 | 1,309.8 | 3.5x slower (`14.3x` RAM) |
+| Core suite (6 tests) | `dash-flow` | **2.63** | 2.46 – 2.80 | **437.6** | **91.5** | 1.0x |
+| Core suite (6 tests) | Playwright | 12.41 | 11.95 – 14.42 | 2,068.0 | 1,316.8 | 4.7x slower (`14.4x` RAM) |
+| Core suite (6 tests) | `dash_duo` | 45.82 | 44.64 – 46.06 | 7,635.9 | 1,418.1 | 17.5x slower (`15.5x` RAM) |
 
-For a single test, `dash-flow` pays a ~2.7 s one-time Python/Dash/Plotly import cost. Once imported, each additional workflow test adds only **~65–75 ms**, so running 6 tests takes almost the same wall-clock time as running 1 (`2.91 s` vs. `2.70 s`).
+For a single test, `dash-flow` pays a ~2.5 s one-time Python/Dash/Plotly import cost. Once imported, each additional workflow test adds only **~15–20 ms**, so running 6 tests takes almost the same wall-clock time as running 1 (`2.63 s` vs. `2.46 s`).
 
 ---
 
@@ -98,19 +98,19 @@ For a single test, `dash-flow` pays a ~2.7 s one-time Python/Dash/Plotly import 
 
 | Suite Size | `dash-flow` | Playwright (Chromium) | `dash_duo` (Selenium) |
 |---|---|---|---|
-| **1 test** | **2.70 s** (`90.8 MB`) | 5.25 s (`1,205 MB`) | 8.53 s (`1,310 MB`) |
-| **6 tests** | **2.91 s** (`484.5 ms/test`, `90.9 MB`) | 12.41 s (`2,068.0 ms/test`, `1,317 MB`) | 45.82 s (`7,635.9 ms/test`, `1,418 MB`) |
-| **24 tests** | **4.26 s** (`177.7 ms/test`, `91.1 MB`) | 38.38 s (`1,599.4 ms/test`, `1,363 MB`) | 170.38 s (`7,099.4 ms/test`, `1,449 MB`) |
-| **60 tests** | **6.73 s** (`112.1 ms/test`, `91.4 MB`) | 87.26 s (`1,454.3 ms/test`, `1,408 MB`) | 422.67 s (`7,044.5 ms/test`, `1,471 MB`) |
-| **240 tests** | **17.86 s** (`74.4 ms/test`, `92.8 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
+| **1 test** | **2.46 s** (`91.4 MB`) | 5.25 s (`1,205 MB`) | 8.53 s (`1,310 MB`) |
+| **6 tests** | **2.63 s** (`437.6 ms/test`, `91.5 MB`) | 12.41 s (`2,068.0 ms/test`, `1,317 MB`) | 45.82 s (`7,635.9 ms/test`, `1,418 MB`) |
+| **24 tests** | **2.43 s** (`101.4 ms/test`, `91.7 MB`) | 38.38 s (`1,599.4 ms/test`, `1,363 MB`) | 170.38 s (`7,099.4 ms/test`, `1,449 MB`) |
+| **60 tests** | **3.16 s** (`52.7 ms/test`, `92.1 MB`) | 87.26 s (`1,454.3 ms/test`, `1,408 MB`) | 422.67 s (`7,044.5 ms/test`, `1,471 MB`) |
+| **240 tests** | **5.90 s** (`24.6 ms/test`, `93.2 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
 
 > **Why browsers were capped at 60 tests:** Both browser suites scaled linearly through 60 tests (`~1.45 s/test` for Playwright, `~7.04 s/test` for `dash_duo`). A single 240-test run would take roughly **5.8 minutes** on Playwright and **28 minutes** on `dash_duo`, so `run_benchmarks.py` caps browser scaling at 60 tests to keep the full harness practical to re-run (it only runs 240 tests on Playwright if its 60-test run finishes in `<= 30 s`).
 
 Key observations:
 
-- **Amortized throughput**: At 60 tests, `dash-flow` is **13.0x faster than Playwright** (`6.73 s` vs. `87.26 s`) and **62.8x faster than `dash_duo`** (`6.73 s` vs. `7m 03s`).
-- **240-test stress run**: `dash-flow` completes 240 full multi-page workflow tests in **17.86 s** (`74.4 ms/test`) while holding peak memory nearly flat at **92.8 MB RSS** (only +2 MB above a 1-test run).
-- **15–16x lighter CI footprint**: Browser suites consistently consume **1.3–1.47 GB RSS** due to Chromium subprocesses, whereas `dash-flow` stays under **93 MB** at every scale.
+- **Amortized throughput**: At 60 tests, `dash-flow` is **27.6x faster than Playwright** (`3.16 s` vs. `87.26 s`) and **133.6x faster than `dash_duo`** (`3.16 s` vs. `7m 03s`).
+- **240-test stress run**: `dash-flow` completes 240 full multi-page workflow tests in **5.90 s** (`24.6 ms/test`) while holding peak memory nearly flat at **93.2 MB RSS** (only +1.8 MB above a 1-test run).
+- **15–16x lighter CI footprint**: Browser suites consistently consume **1.3–1.47 GB RSS** due to Chromium subprocesses, whereas `dash-flow` stays under **94 MB** at every scale.
 
 ---
 
@@ -122,11 +122,11 @@ Switching `/analytics` to `density="dense"` generates 500 `(x, y)` points across
 
 | Tool | Median Runtime (s) | Time / Update Test (ms) | Median Peak RSS (MB) | Slowdown vs. `dash-flow` |
 |---|---|---|---|---|
-| **`dash-flow`** | **2.76** | **459.5** | **91.4** | 1.0x |
-| **Playwright** | 22.95 | 3,825.1 | 1,357.1 | **8.3x slower** |
-| **`dash_duo` (`dash[testing]`)** | 65.44 | 10,905.9 | 1,445.2 | **23.7x slower** |
+| **`dash-flow`** | **2.88** | **479.5** | **91.7** | 1.0x |
+| **Playwright** | 22.95 | 3,825.1 | 1,357.1 | **8.0x slower** |
+| **`dash_duo` (`dash[testing]`)** | 65.44 | 10,905.9 | 1,445.2 | **22.7x slower** |
 
-In the browser, Plotly.js must parse, lay out, and paint 1,500 SVG points on every update; in `dash-flow`, the server-side callback produces the real JSON figure payload and verifies trace counts, point lengths, and titles in **2.76 s** total.
+In the browser, Plotly.js must parse, lay out, and paint 1,500 SVG points on every update; in `dash-flow`, the server-side callback produces the real JSON figure payload and verifies trace counts, point lengths, and titles in **2.88 s** total.
 
 ---
 
@@ -138,22 +138,22 @@ When an AI coding agent inspects a Dash page to understand its components and ca
 
 | Inspection Method | Total Bytes | Total Est. Tokens (`~4 chars/tok`) | Total Latency (ms) | Notes |
 |---|---|---|---|---|
-| **`dflow snapshot --format flat --compact`** | **3,996 B** (`3.90 KB`) | **999** | **16.08** | Flat component table with `role`, `options`, `callbacks` |
-| **`dflow snapshot --format tree --compact`** | **5,053 B** (`4.93 KB`) | **1,263** | **19.92** | Full UI hierarchy + `triggers` / `updated_by` wiring |
-| **Raw Dash JSON (`/_dash-layout` + `_pages_content`)** | 11,434 B (`11.17 KB`) | 2,859 | 15.29 | Includes style/class noise; no callback wiring or `n_clicks` defaults |
-| **Playwright ARIA snapshot (`aria_snapshot()`)** | 2,588 B (`2.53 KB`) | 646 | 3,352.83 | Compact text, **but drops Dash IDs, `dcc.Store`, options, and callback wiring** (`168x` slower) |
+| **`dflow snapshot --format flat --compact`** | **3,996 B** (`3.90 KB`) | **999** | **8.20** | Flat component table with `role`, `options`, `callbacks` |
+| **`dflow snapshot --format tree --compact`** | **5,053 B** (`4.93 KB`) | **1,263** | **9.51** | Full UI hierarchy + `triggers` / `updated_by` wiring |
+| **Raw Dash JSON (`/_dash-layout` + `_pages_content`)** | 11,434 B (`11.17 KB`) | 2,859 | 10.58 | Includes style/class noise; no callback wiring or `n_clicks` defaults |
+| **Playwright ARIA snapshot (`aria_snapshot()`)** | 2,588 B (`2.53 KB`) | 646 | 3,352.83 | Compact text, **but drops Dash IDs, `dcc.Store`, options, and callback wiring** (`353x` slower) |
 | **Playwright full DOM HTML (`page.content()`)** | 418,030 B (`408.23 KB`) | 104,506 | 1,060.27 | Floods context with React wrappers, `<style>`, and Plotly SVG markup |
 
 #### Per-Page Breakdown
 
 | Page | `dflow` Tree (B / tok / ms) | `dflow` Flat (B / tok / ms) | Raw Dash JSON (B / tok / ms) | Playwright ARIA (B / tok / ms) | Playwright DOM HTML (B / tok / ms) |
 |---|---|---|---|---|---|
-| **`/`** | 971 B / 243 / 7.08 ms | 810 B / 202 / 5.98 ms | 2,896 B / 724 / 2.34 ms | 455 B / 114 / 272.2 ms | 81,145 B / 20,286 / 189.0 ms |
-| **`/analytics`** | 1,242 B / 310 / 3.46 ms | 1,046 B / 262 / 5.06 ms | 2,827 B / 707 / 5.30 ms | 1,138 B / 284 / 2,632.7 ms | 191,148 B / 47,787 / 518.1 ms |
-| **`/workflow`** | 720 B / 180 / 2.33 ms | 592 B / 148 / 2.24 ms | 2,247 B / 562 / 4.68 ms | 341 B / 85 / 197.6 ms | 63,861 B / 15,965 / 157.8 ms |
-| **`/inventory`** | 2,120 B / 530 / 7.05 ms | 1,548 B / 387 / 2.80 ms | 3,464 B / 866 / 2.97 ms | 654 B / 163 / 250.4 ms | 81,876 B / 20,468 / 195.3 ms |
+| **`/`** | 971 B / 243 / 3.59 ms | 810 B / 202 / 1.67 ms | 2,896 B / 724 / 2.91 ms | 455 B / 114 / 272.2 ms | 81,145 B / 20,286 / 189.0 ms |
+| **`/analytics`** | 1,242 B / 310 / 2.73 ms | 1,046 B / 262 / 2.48 ms | 2,827 B / 707 / 1.39 ms | 1,138 B / 284 / 2,632.7 ms | 191,148 B / 47,787 / 518.1 ms |
+| **`/workflow`** | 720 B / 180 / 1.06 ms | 592 B / 148 / 1.94 ms | 2,247 B / 562 / 2.46 ms | 341 B / 85 / 197.6 ms | 63,861 B / 15,965 / 157.8 ms |
+| **`/inventory`** | 2,120 B / 530 / 2.13 ms | 1,548 B / 387 / 2.11 ms | 3,464 B / 866 / 3.82 ms | 654 B / 163 / 250.4 ms | 81,876 B / 20,468 / 195.3 ms |
 
-Compared to `Playwright DOM HTML`, `dflow snapshot` cuts AI context usage by **98.8% (`82.7x` fewer tokens)** and responds **53x faster** (`19.9 ms` vs. `1,060 ms`). Even compared to Dash's own raw layout JSON, `dflow snapshot (tree)` is **55.8% smaller (`2.26x` fewer tokens)** while enriching every component with `triggers`, `updated_by`, and default `n_clicks`.
+Compared to `Playwright DOM HTML`, `dflow snapshot` cuts AI context usage by **98.8% (`82.7x` fewer tokens)** and responds **111x faster** (`9.5 ms` vs. `1,060 ms`). Even compared to Dash's own raw layout JSON, `dflow snapshot (tree)` is **55.8% smaller (`2.26x` fewer tokens)** while enriching every component with `triggers`, `updated_by`, and default `n_clicks`.
 
 ---
 
