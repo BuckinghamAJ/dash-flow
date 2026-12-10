@@ -46,7 +46,7 @@ class PageLayouts:
 def run_checks(session: AppSession) -> tuple[Check, ...]:
     pages = _load_pages(session)
     deps = session.dependencies()
-    trees = list(pages.loaded.values()) if pages.loaded else [session.raw_layout()]
+    trees = [*pages.loaded.values(), session.raw_layout()]
     ids = _tree_ids(trees)
     props = _props_from_trees(trees)
     return (

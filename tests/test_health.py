@@ -56,3 +56,47 @@ def test_health_cli_json_shape(tmp_path) -> None:
         check["status"] == "fail" and "does-not-exist" in check["message"]
         for check in result["checks"]
     )
+
+
+def test_multipage_shell_component_passes_health(tmp_path) -> None:
+    import dash
+
+    saved_registry = dict(dash.page_registry)
+    dash.page_registry.clear()
+    try:
+        pages_dir = tmp_path / "pages"
+        pages_dir.mkdir()
+        (pages_dir / "home.py").write_text(
+            """
+import dash
+from dash import Input, Output, html
+
+dash.register_page(__name__, path="/")
+layout = html.Div([html.Button("Go", id="go-btn", n_clicks=0)])
+
+
+@dash.callback(Output("shell-store", "data"), Input("go-btn", "n_clicks"))
+def write_shell(n):
+    return {"clicks": n or 0}
+"""
+        )
+        app_file = tmp_path / "shell_app.py"
+        app_file.write_text(
+            f"""
+import dash
+from dash import dcc, html
+
+app = dash.Dash(
+    __name__,
+    use_pages=True,
+    pages_folder={str(pages_dir)!r},
+    suppress_callback_exceptions=True,
+)
+app.layout = html.Div([dcc.Store(id="shell-store", data={{}}), dash.page_container])
+"""
+        )
+        checks = run_checks(session(str(app_file)))
+        assert not has_failures(checks)
+    finally:
+        dash.page_registry.clear()
+        dash.page_registry.update(saved_registry)

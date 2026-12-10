@@ -1,0 +1,544 @@
+{
+  "environment": {
+    "timestamp_utc": "2026-12-10T14:15:14.295876+00:00",
+    "os": "Linux 7.2.15-4-omarchy (x86_64)",
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-1650 v2 @ 3.50GHz",
+    "cpu_cores_logical": 12,
+    "ram_gb": 31.3,
+    "python": "3.12.16",
+    "dash": "4.5.2",
+    "dash_flow": "0.1.0",
+    "playwright": "1.65.3",
+    "selenium": "4.52.0",
+    "chromium": "Chromium 158.0.8127.88 Omarchy",
+    "chromedriver": "ChromeDriver 158.0.8127.88 (0cefb18236a23db1ebb6b2bc040fbbaf8cbe759e-refs/branch-heads/8127_36@{#32})"
+  },
+  "suites": [
+    {
+      "tool": "dash_flow",
+      "scenario": "cold_start_1",
+      "test_count": 1,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 2.5222,
+          "peak_rss_mb": 90.9
+        },
+        {
+          "duration_s": 2.6965,
+          "peak_rss_mb": 90.68
+        },
+        {
+          "duration_s": 2.8653,
+          "peak_rss_mb": 90.75
+        }
+      ],
+      "median_s": 2.6965,
+      "min_s": 2.5222,
+      "max_s": 2.8653,
+      "ms_per_test": 2696.5,
+      "median_peak_rss_mb": 90.75,
+      "max_peak_rss_mb": 90.9
+    },
+    {
+      "tool": "playwright",
+      "scenario": "cold_start_1",
+      "test_count": 1,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 5.6721,
+          "peak_rss_mb": 1184.61
+        },
+        {
+          "duration_s": 5.2515,
+          "peak_rss_mb": 1205.16
+        },
+        {
+          "duration_s": 5.0092,
+          "peak_rss_mb": 1205.6
+        }
+      ],
+      "median_s": 5.2515,
+      "min_s": 5.0092,
+      "max_s": 5.6721,
+      "ms_per_test": 5251.5,
+      "median_peak_rss_mb": 1205.16,
+      "max_peak_rss_mb": 1205.6
+    },
+    {
+      "tool": "dash_duo",
+      "scenario": "cold_start_1",
+      "test_count": 1,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 8.3335,
+          "peak_rss_mb": 1309.17
+        },
+        {
+          "duration_s": 8.5319,
+          "peak_rss_mb": 1309.8
+        },
+        {
+          "duration_s": 8.7547,
+          "peak_rss_mb": 1321.55
+        }
+      ],
+      "median_s": 8.5319,
+      "min_s": 8.3335,
+      "max_s": 8.7547,
+      "ms_per_test": 8531.9,
+      "median_peak_rss_mb": 1309.8,
+      "max_peak_rss_mb": 1321.55
+    },
+    {
+      "tool": "dash_flow",
+      "scenario": "core_6",
+      "test_count": 6,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 2.9069,
+          "peak_rss_mb": 90.94
+        },
+        {
+          "duration_s": 2.822,
+          "peak_rss_mb": 90.92
+        },
+        {
+          "duration_s": 2.9085,
+          "peak_rss_mb": 90.84
+        }
+      ],
+      "median_s": 2.9069,
+      "min_s": 2.822,
+      "max_s": 2.9085,
+      "ms_per_test": 484.48,
+      "median_peak_rss_mb": 90.92,
+      "max_peak_rss_mb": 90.94
+    },
+    {
+      "tool": "playwright",
+      "scenario": "core_6",
+      "test_count": 6,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 14.4202,
+          "peak_rss_mb": 1353.64
+        },
+        {
+          "duration_s": 11.9505,
+          "peak_rss_mb": 1316.8
+        },
+        {
+          "duration_s": 12.4077,
+          "peak_rss_mb": 1314.76
+        }
+      ],
+      "median_s": 12.4077,
+      "min_s": 11.9505,
+      "max_s": 14.4202,
+      "ms_per_test": 2067.95,
+      "median_peak_rss_mb": 1316.8,
+      "max_peak_rss_mb": 1353.64
+    },
+    {
+      "tool": "dash_duo",
+      "scenario": "core_6",
+      "test_count": 6,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 45.8153,
+          "peak_rss_mb": 1418.13
+        },
+        {
+          "duration_s": 46.0592,
+          "peak_rss_mb": 1424.89
+        },
+        {
+          "duration_s": 44.6386,
+          "peak_rss_mb": 1407.07
+        }
+      ],
+      "median_s": 45.8153,
+      "min_s": 44.6386,
+      "max_s": 46.0592,
+      "ms_per_test": 7635.88,
+      "median_peak_rss_mb": 1418.13,
+      "max_peak_rss_mb": 1424.89
+    },
+    {
+      "tool": "dash_flow",
+      "scenario": "scale_24",
+      "test_count": 24,
+      "scale": 4,
+      "runs": [
+        {
+          "duration_s": 4.5577,
+          "peak_rss_mb": 90.99
+        },
+        {
+          "duration_s": 3.9711,
+          "peak_rss_mb": 91.11
+        }
+      ],
+      "median_s": 4.2644,
+      "min_s": 3.9711,
+      "max_s": 4.5577,
+      "ms_per_test": 177.68,
+      "median_peak_rss_mb": 91.05,
+      "max_peak_rss_mb": 91.11
+    },
+    {
+      "tool": "playwright",
+      "scenario": "scale_24",
+      "test_count": 24,
+      "scale": 4,
+      "runs": [
+        {
+          "duration_s": 37.8733,
+          "peak_rss_mb": 1341.84
+        },
+        {
+          "duration_s": 38.8962,
+          "peak_rss_mb": 1384.6
+        }
+      ],
+      "median_s": 38.3847,
+      "min_s": 37.8733,
+      "max_s": 38.8962,
+      "ms_per_test": 1599.36,
+      "median_peak_rss_mb": 1363.22,
+      "max_peak_rss_mb": 1384.6
+    },
+    {
+      "tool": "dash_duo",
+      "scenario": "scale_24",
+      "test_count": 24,
+      "scale": 4,
+      "runs": [
+        {
+          "duration_s": 169.0762,
+          "peak_rss_mb": 1449.7
+        },
+        {
+          "duration_s": 171.6934,
+          "peak_rss_mb": 1448.94
+        }
+      ],
+      "median_s": 170.3848,
+      "min_s": 169.0762,
+      "max_s": 171.6934,
+      "ms_per_test": 7099.37,
+      "median_peak_rss_mb": 1449.32,
+      "max_peak_rss_mb": 1449.7
+    },
+    {
+      "tool": "dash_flow",
+      "scenario": "scale_60",
+      "test_count": 60,
+      "scale": 10,
+      "runs": [
+        {
+          "duration_s": 6.7048,
+          "peak_rss_mb": 91.4
+        },
+        {
+          "duration_s": 6.7461,
+          "peak_rss_mb": 91.33
+        }
+      ],
+      "median_s": 6.7255,
+      "min_s": 6.7048,
+      "max_s": 6.7461,
+      "ms_per_test": 112.09,
+      "median_peak_rss_mb": 91.37,
+      "max_peak_rss_mb": 91.4
+    },
+    {
+      "tool": "playwright",
+      "scenario": "scale_60",
+      "test_count": 60,
+      "scale": 10,
+      "runs": [
+        {
+          "duration_s": 87.2556,
+          "peak_rss_mb": 1407.74
+        }
+      ],
+      "median_s": 87.2556,
+      "min_s": 87.2556,
+      "max_s": 87.2556,
+      "ms_per_test": 1454.26,
+      "median_peak_rss_mb": 1407.74,
+      "max_peak_rss_mb": 1407.74
+    },
+    {
+      "tool": "dash_duo",
+      "scenario": "scale_60",
+      "test_count": 60,
+      "scale": 10,
+      "runs": [
+        {
+          "duration_s": 422.6672,
+          "peak_rss_mb": 1470.98
+        }
+      ],
+      "median_s": 422.6672,
+      "min_s": 422.6672,
+      "max_s": 422.6672,
+      "ms_per_test": 7044.45,
+      "median_peak_rss_mb": 1470.98,
+      "max_peak_rss_mb": 1470.98
+    },
+    {
+      "tool": "dash_flow",
+      "scenario": "stress_240",
+      "test_count": 240,
+      "scale": 40,
+      "runs": [
+        {
+          "duration_s": 17.7728,
+          "peak_rss_mb": 92.7
+        },
+        {
+          "duration_s": 17.9408,
+          "peak_rss_mb": 92.82
+        }
+      ],
+      "median_s": 17.8568,
+      "min_s": 17.7728,
+      "max_s": 17.9408,
+      "ms_per_test": 74.4,
+      "median_peak_rss_mb": 92.76,
+      "max_peak_rss_mb": 92.82
+    },
+    {
+      "tool": "dash_flow",
+      "scenario": "dense_chart_6",
+      "test_count": 6,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 2.749,
+          "peak_rss_mb": 91.47
+        },
+        {
+          "duration_s": 2.7645,
+          "peak_rss_mb": 91.32
+        }
+      ],
+      "median_s": 2.7568,
+      "min_s": 2.749,
+      "max_s": 2.7645,
+      "ms_per_test": 459.47,
+      "median_peak_rss_mb": 91.39,
+      "max_peak_rss_mb": 91.47
+    },
+    {
+      "tool": "playwright",
+      "scenario": "dense_chart_6",
+      "test_count": 6,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 23.0605,
+          "peak_rss_mb": 1364.56
+        },
+        {
+          "duration_s": 22.8403,
+          "peak_rss_mb": 1349.53
+        }
+      ],
+      "median_s": 22.9504,
+      "min_s": 22.8403,
+      "max_s": 23.0605,
+      "ms_per_test": 3825.07,
+      "median_peak_rss_mb": 1357.05,
+      "max_peak_rss_mb": 1364.56
+    },
+    {
+      "tool": "dash_duo",
+      "scenario": "dense_chart_6",
+      "test_count": 6,
+      "scale": 1,
+      "runs": [
+        {
+          "duration_s": 65.4354,
+          "peak_rss_mb": 1445.23
+        }
+      ],
+      "median_s": 65.4354,
+      "min_s": 65.4354,
+      "max_s": 65.4354,
+      "ms_per_test": 10905.9,
+      "median_peak_rss_mb": 1445.23,
+      "max_peak_rss_mb": 1445.23
+    }
+  ],
+  "payloads": [
+    {
+      "page": "/",
+      "method": "dflow_snapshot_tree",
+      "bytes": 971,
+      "chars": 971,
+      "est_tokens": 243,
+      "latency_ms": 7.08
+    },
+    {
+      "page": "/",
+      "method": "dflow_snapshot_flat",
+      "bytes": 810,
+      "chars": 810,
+      "est_tokens": 202,
+      "latency_ms": 5.98
+    },
+    {
+      "page": "/",
+      "method": "raw_dash_json",
+      "bytes": 2896,
+      "chars": 2896,
+      "est_tokens": 724,
+      "latency_ms": 2.34
+    },
+    {
+      "page": "/analytics",
+      "method": "dflow_snapshot_tree",
+      "bytes": 1242,
+      "chars": 1242,
+      "est_tokens": 310,
+      "latency_ms": 3.46
+    },
+    {
+      "page": "/analytics",
+      "method": "dflow_snapshot_flat",
+      "bytes": 1046,
+      "chars": 1046,
+      "est_tokens": 262,
+      "latency_ms": 5.06
+    },
+    {
+      "page": "/analytics",
+      "method": "raw_dash_json",
+      "bytes": 2827,
+      "chars": 2827,
+      "est_tokens": 707,
+      "latency_ms": 5.3
+    },
+    {
+      "page": "/workflow",
+      "method": "dflow_snapshot_tree",
+      "bytes": 720,
+      "chars": 720,
+      "est_tokens": 180,
+      "latency_ms": 2.33
+    },
+    {
+      "page": "/workflow",
+      "method": "dflow_snapshot_flat",
+      "bytes": 592,
+      "chars": 592,
+      "est_tokens": 148,
+      "latency_ms": 2.24
+    },
+    {
+      "page": "/workflow",
+      "method": "raw_dash_json",
+      "bytes": 2247,
+      "chars": 2247,
+      "est_tokens": 562,
+      "latency_ms": 4.68
+    },
+    {
+      "page": "/inventory",
+      "method": "dflow_snapshot_tree",
+      "bytes": 2120,
+      "chars": 2120,
+      "est_tokens": 530,
+      "latency_ms": 7.05
+    },
+    {
+      "page": "/inventory",
+      "method": "dflow_snapshot_flat",
+      "bytes": 1548,
+      "chars": 1548,
+      "est_tokens": 387,
+      "latency_ms": 2.8
+    },
+    {
+      "page": "/inventory",
+      "method": "raw_dash_json",
+      "bytes": 3464,
+      "chars": 3464,
+      "est_tokens": 866,
+      "latency_ms": 2.97
+    },
+    {
+      "page": "/",
+      "method": "playwright_aria",
+      "bytes": 455,
+      "chars": 455,
+      "est_tokens": 114,
+      "latency_ms": 272.15
+    },
+    {
+      "page": "/",
+      "method": "playwright_dom_html",
+      "bytes": 81145,
+      "chars": 81145,
+      "est_tokens": 20286,
+      "latency_ms": 189.03
+    },
+    {
+      "page": "/analytics",
+      "method": "playwright_aria",
+      "bytes": 1138,
+      "chars": 1138,
+      "est_tokens": 284,
+      "latency_ms": 2632.74
+    },
+    {
+      "page": "/analytics",
+      "method": "playwright_dom_html",
+      "bytes": 191148,
+      "chars": 191148,
+      "est_tokens": 47787,
+      "latency_ms": 518.09
+    },
+    {
+      "page": "/workflow",
+      "method": "playwright_aria",
+      "bytes": 341,
+      "chars": 341,
+      "est_tokens": 85,
+      "latency_ms": 197.55
+    },
+    {
+      "page": "/workflow",
+      "method": "playwright_dom_html",
+      "bytes": 63861,
+      "chars": 63861,
+      "est_tokens": 15965,
+      "latency_ms": 157.83
+    },
+    {
+      "page": "/inventory",
+      "method": "playwright_aria",
+      "bytes": 654,
+      "chars": 652,
+      "est_tokens": 163,
+      "latency_ms": 250.39
+    },
+    {
+      "page": "/inventory",
+      "method": "playwright_dom_html",
+      "bytes": 81876,
+      "chars": 81874,
+      "est_tokens": 20468,
+      "latency_ms": 195.32
+    }
+  ]
+}

@@ -25,6 +25,15 @@ dev = [
     "ruff>=0.17.6",
     "ty>=1.1.0",
 ]
+bench = [
+    "dash[testing]>=4.5.2",
+    "matplotlib>=3.9.0",
+    "playwright>=1.50.0",
+    "psutil>=6.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [build-system]
 requires = ["hatchling"]
@@ -76,6 +85,7 @@ max-args = 5  # bundle more in a frozen dataclass
 [tool.ruff.lint.per-file-ignores]
 "src/dash_flow/cli.py" = ["T20"]
 "tests/**" = ["ANN", "FBT", "T20"]
+"benchmarks/**" = ["ANN", "FBT", "T20"]
 
 [tool.ty.src]
 include = ["src", "examples", "tests"]

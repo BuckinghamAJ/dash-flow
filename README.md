@@ -9,6 +9,7 @@
 ## Table of Contents
 
 - [Why `dash-flow`?](#why-dash-flow)
+- [Benchmarks](#benchmarks)
 - [Install & Quick Start](#install--quick-start)
 - [AI Agent Skill](#ai-agent-skill)
 - [Workflow Testing with the Pipe DSL (`dash_flow.testing`)](#workflow-testing-with-the-pipe-dsl-dash_flowtesting)
@@ -41,6 +42,28 @@
 Calling Dash callbacks directly in Python misses layout wiring, `State` lookups, `prevent_initial_call`, cascades, and dynamic children; spinning up Playwright is slow, flaky, and floods AI context windows with DOM noise.
 
 `dash-flow` hits Dash's real Flask endpoints in-process (or over HTTP)—giving you deterministic CLI JSON, a hot-reloading daemon, and a pipe-driven (`|`) pytest DSL with zero browser.
+
+---
+
+## Benchmarks
+
+Benchmarked against a 4-page Dash app ([`benchmarks/app/`](benchmarks/app/app.py)) with `dcc.Store` cascades, dynamic `children`, `PreventUpdate`/`no_update`, a 25-SKU filter table, and a 500-point × 3-trace Plotly figure (Linux x86_64, Python 3.12, Dash 4.5.2, Chromium 158):
+
+![dash-flow vs Playwright vs Dash Selenium benchmarks](docs/assets/benchmark_headline.png)
+
+| Workload | `dash-flow` (in-process) | Playwright (Chromium) | `dash[testing]` (`dash_duo` / Selenium) |
+|---|---|---|---|
+| **Core 6-test workflow suite** | **2.91 s** (`90.9 MB` RSS) | 12.41 s (**4.3x slower**, `1,317 MB`) | 45.82 s (**15.8x slower**, `1,418 MB`) |
+| **60-test scaled suite** | **6.73 s** (`91.4 MB` RSS) | 87.26 s (**13.0x slower**, `1,408 MB`) | 422.67 s (**62.8x slower**, `1,471 MB`) |
+| **240-test heavy-load stress** | **17.86 s** (`74.4 ms/test`, `92.8 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
+| **Dense 500-pt chart (6 updates)** | **2.76 s** (`91.4 MB` RSS) | 22.95 s (**8.3x slower**, `1,357 MB`) | 65.44 s (**23.7x slower**, `1,445 MB`) |
+| **AI agent inspection (4 pages)** | **1,263 est. tokens** (`19.9 ms`, `dflow snapshot`) | 104,506 est. tokens (`1,060 ms`, DOM HTML) | — |
+
+> **Notes:**
+> - **240-test stress run:** Browser runs were capped at 60 tests so the harness stays practical to re-run; extrapolating linearly from the 60-test runs (`~1.45 s/test` Playwright, `~7.04 s/test` `dash_duo`), 240 tests would take ~5.8 min and ~28 min respectively.
+> - **Scope:** `dash-flow` tests server-side callbacks, layout wiring, and state propagation in-process; clientside JS callbacks, computed CSS, and browser-only rendering still require a real browser such as Playwright.
+
+See **[`docs/benchmarks.md`](docs/benchmarks.md)** for full methodology, heavy-load scaling curves, dense-chart & per-page token breakdowns, and reproduction commands (`uv sync --group bench`).
 
 ---
 

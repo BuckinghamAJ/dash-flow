@@ -1,0 +1,1 @@
+"""OpsPulse benchmark app pages."""

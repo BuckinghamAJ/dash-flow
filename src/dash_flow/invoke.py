@@ -165,12 +165,22 @@ def apply_setting(
 ) -> SetResult:
     """Apply a typed InputSetting, run triggered callbacks and cascades, report changes."""
     deps = tuple(session.dependencies())
-    if not _deps_for_triggers(deps, ((setting.id, setting.prop),)):
+    is_trigger = bool(_deps_for_triggers(deps, ((setting.id, setting.prop),)))
+    if not is_trigger and not _is_callback_state(deps, setting.id, setting.prop):
         raise CallbackNotFoundError(f"no callback is triggered by {setting.key}")
 
     working = component_props(session, path=path)
     from_value = _old_value(setting.id, setting.prop, working)
     working[setting.id] = {**working.get(setting.id, {}), setting.prop: setting.value}
+
+    if not is_trigger:
+        return SetResult(
+            key=setting.key,
+            from_value=from_value,
+            to_value=setting.value,
+            outputs=(),
+            not_run=(),
+        )
 
     changes, blocked = _propagate(session, deps, working, ((setting.id, setting.prop),))
 
@@ -223,6 +233,14 @@ def _is_initial_for_page(dep: CallbackSpec, props: Mapping[str, JsonObj]) -> boo
     return all(
         isinstance(ref.id, str) and not ref.id.startswith("_pages_") and ref.id in props
         for ref in dep.inputs
+    )
+
+
+def _is_callback_state(deps: tuple[CallbackSpec, ...], id_: str, prop: str) -> bool:
+    return any(
+        isinstance(ref.id, str) and ref.id == id_ and ref.prop == prop
+        for dep in deps
+        for ref in dep.state
     )
 
 

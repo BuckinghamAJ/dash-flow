@@ -8,11 +8,11 @@ from textwrap import dedent
 
 import dash
 import pytest
-from dash import Input, Output, dcc, html, no_update
+from dash import Input, Output, State, dcc, html, no_update
 from dash.exceptions import PreventUpdate
 from werkzeug.serving import make_server
 
-from dash_flow.errors import FlowAssertionError
+from dash_flow.errors import CallbackNotFoundError, FlowAssertionError
 from dash_flow.testing import (
     DashFlowFactory,
     Flow,
@@ -182,3 +182,33 @@ def test_flow_works_over_http_attach_mode(
         | set_prop("data-dropdown.value", "margin")
         | expect("data-graph.figure.layout.title", "Profit margin (%)")
     )
+
+
+def test_set_prop_on_state_only_component_before_click(dash_flow: DashFlowFactory) -> None:
+    app = dash.Dash("state_only")
+    app.layout = html.Div(
+        [
+            dcc.Input(id="query", value=""),
+            html.Button("Submit", id="submit", n_clicks=0),
+            html.Div("idle", id="out"),
+        ]
+    )
+
+    @app.callback(
+        Output("out", "children"),
+        Input("submit", "n_clicks"),
+        State("query", "value"),
+        prevent_initial_call=True,
+    )
+    def run(_n: int, query: str) -> str:
+        return query
+
+    (
+        dash_flow(app)
+        | set_prop("query.value", "hello")
+        | click("submit")
+        | expect("out.children", "hello")
+    )
+
+    with pytest.raises(CallbackNotFoundError):
+        dash_flow(app) | set_prop("out.children", "nope")
