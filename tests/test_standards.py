@@ -56,6 +56,7 @@ MODULE_LAYERS: dict[str, int] = {
     "dash_flow.testing.plugin": 2,
     "dash_flow": 3,
     "dash_flow.__main__": 3,
+    "dash_flow.arguments": 3,
     "dash_flow.cli": 3,
 }
 

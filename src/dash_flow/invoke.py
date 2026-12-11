@@ -8,7 +8,7 @@ app's current layout unless overridden, and propagates cascades and mounts.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
 
@@ -22,12 +22,14 @@ from dash_flow.layout import component_props, options_for, props_from_tree
 from dash_flow.load import AppSession
 from dash_flow.models import (
     CallbackBody,
+    CallbackIndex,
     CallbackResponse,
     CallbackSpec,
     JsonObj,
     JsonValue,
     OutputRef,
     PropRef,
+    WildcardCallbackEntry,
     WireInput,
     WireOutput,
     parse_tree,
@@ -59,6 +61,12 @@ class InputSetting:
     id: str
     prop: str
     value: JsonValue
+
+    def __post_init__(self) -> None:
+        cid = canonical_id(self.id)
+        if cid != self.id:
+            # Internal normalization on frozen InputSetting so id is always canonical.
+            object.__setattr__(self, "id", cid)
 
     @property
     def key(self) -> str:
@@ -142,6 +150,61 @@ class _CallbackCall:
     flat_outputs: tuple[OutputRef, ...]
     body: CallbackBody
 
+    @staticmethod
+    def build_from(
+        dep: CallbackSpec,
+        binding: ConcreteBinding,
+        ctx: _LookupContext,
+    ) -> _CallbackCall | None:
+        mounted_ids = tuple(ctx.working.keys())
+        binding_map = dict(binding)
+        resolved_outputs = _resolve_outputs(dep.output_refs, mounted_ids, binding_map)
+        if resolved_outputs is None:
+            return None
+        outputs, flat_outputs = resolved_outputs
+        if not flat_outputs:
+            return None
+        inputs = _resolve_refs(dep.inputs, mounted_ids, binding_map, ctx)
+        state = _resolve_refs(dep.state, mounted_ids, binding_map, ctx)
+        if inputs is None or state is None:
+            return None
+        changed = _resolve_changed_prop_ids(inputs, ctx)
+        return _CallbackCall(
+            dep=dep,
+            flat_outputs=flat_outputs,
+            body=CallbackBody(
+                output=dep.output,
+                outputs=outputs,
+                inputs=inputs,
+                state=state,
+                changed_prop_ids=changed,
+            ),
+        )
+
+    def changes_for_response(
+        self, response: CallbackResponse, current: Mapping[str, JsonObj]
+    ) -> tuple[OutputChange, ...]:
+        if response.prevented:
+            return ()
+        changes = []
+        for out in self.flat_outputs:
+            entry = response.outputs.get(out.id)
+            if not isinstance(entry, dict) or out.prop not in entry:
+                continue
+            after = entry[out.prop]
+            before = _old_value(out.id, out.prop, current)
+            changes.append(
+                OutputChange(
+                    output=self.dep.output,
+                    id=out.id,
+                    prop=out.prop,
+                    changed=before != after,
+                    after=after,
+                    before=before,
+                )
+            )
+        return tuple(changes)
+
 
 @dataclass(frozen=True, slots=True)
 class _MountedChildrenChange:
@@ -161,26 +224,6 @@ class _ScheduledCallback:
     changed_override: tuple[str, ...] | None = None
 
 
-def _normalize_settings(settings: tuple[InputSetting, ...]) -> tuple[InputSetting, ...]:
-    return tuple(InputSetting(id=canonical_id(s.id), prop=s.prop, value=s.value) for s in settings)
-
-
-def _template_inputs(dep: CallbackSpec) -> tuple[tuple[ComponentIdLike, str], ...]:
-    return tuple((ref.id, ref.prop) for ref in dep.inputs)
-
-
-def _match_templates(dep: CallbackSpec) -> tuple[ComponentIdLike, ...]:
-    return tuple(
-        item_id
-        for item_id in chain(
-            (out.id for out in dep.output_refs),
-            (ref.id for ref in dep.inputs),
-            (ref.id for ref in dep.state),
-        )
-        if has_wildcard(item_id, WILDCARD_MATCH_ONLY)
-    )
-
-
 def invoke(
     session: AppSession,
     output: str,
@@ -194,12 +237,11 @@ def invoke(
     Inputs not named in `settings` use the values currently in the app's layout.
     """
     dep = session.find_callback(output)
-    normalized = _normalize_settings(settings)
     current = component_props(session) if props is None else props
-    binding = _binding_for_direct_invoke(dep, normalized, tuple(current.keys()))
+    binding = _binding_for_direct_invoke(dep, settings, tuple(current.keys()))
     ctx = _LookupContext(
         working=current,
-        settings_by_key={setting.key: setting for setting in normalized},
+        settings_by_key={setting.key: setting for setting in settings},
         changed_override=changed_prop_ids,
     )
     return _invoke_dep(session, dep, ctx, binding=binding)
@@ -210,7 +252,7 @@ def _binding_for_direct_invoke(
     settings: tuple[InputSetting, ...],
     mounted_ids: Sequence[str],
 ) -> ConcreteBinding:
-    match_templates = _match_templates(dep)
+    match_templates = dep.match_templates()
     if not match_templates:
         return ()
     if settings:
@@ -240,7 +282,7 @@ def _collect_setting_bindings(
     direct = _bindings_from_settings(match_templates, settings)
     if direct:
         return direct
-    template_inputs = _template_inputs(dep)
+    template_inputs = dep.template_inputs()
     seen: list[ConcreteBinding] = []
     for setting in settings:
         for binding in bindings_for_trigger(
@@ -270,8 +312,8 @@ def _invoke_dep(
     *,
     binding: ConcreteBinding = (),
 ) -> CallbackResponse:
-    _check_runnable(dep)
-    call = _build_callback_call(dep, binding, ctx)
+    _ensure_runnable(dep)
+    call = _CallbackCall.build_from(dep, binding, ctx)
     if call is None:
         raise CallbackNotFoundError(f"matching components are not mounted for {dep.output!r}")
     return session.call_callback(call.body)
@@ -285,36 +327,30 @@ def apply_setting(
     props: Mapping[str, JsonObj] | None = None,
 ) -> SetResult:
     """Apply a typed InputSetting, run triggered callbacks and cascades, report changes."""
-    cid = canonical_id(setting.id)
-    normalized = InputSetting(id=cid, prop=setting.prop, value=setting.value)
-    deps = session.dependencies_tuple()
-    is_trigger = any(
-        ref.prop == normalized.prop and matches_trigger_template(ref.id, cid)
-        for dep in deps
-        for ref in dep.inputs
-    )
-    if not is_trigger and not _is_callback_state(deps, cid, normalized.prop):
-        raise CallbackNotFoundError(f"no callback is triggered by {normalized.key}")
+    index = session.callback_index()
+    is_trigger = index.is_trigger(setting.id, setting.prop)
+    if not is_trigger and not index.is_state(setting.id, setting.prop):
+        raise CallbackNotFoundError(f"no callback is triggered by {setting.key}")
 
     working = component_props(session, path=path) if props is None else dict(props)
-    from_value = _old_value(cid, normalized.prop, working)
-    working[cid] = {**working.get(cid, {}), normalized.prop: normalized.value}
+    from_value = _old_value(setting.id, setting.prop, working)
+    working[setting.id] = {**working.get(setting.id, {}), setting.prop: setting.value}
 
     if not is_trigger:
         return SetResult(
-            key=normalized.key,
+            key=setting.key,
             from_value=from_value,
-            to_value=normalized.value,
+            to_value=setting.value,
             outputs=(),
             not_run=(),
         )
 
-    changes, blocked = _propagate(session, deps, working, ((cid, normalized.prop),))
+    changes, blocked = _propagate(session, index, working, ((setting.id, setting.prop),))
 
     return SetResult(
-        key=normalized.key,
+        key=setting.key,
         from_value=from_value,
-        to_value=normalized.value,
+        to_value=setting.value,
         outputs=changes,
         not_run=blocked,
     )
@@ -338,6 +374,7 @@ def run_initial_callbacks(
 ) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
     """Run all `prevent_initial_call=False` callbacks for the active page and cascade."""
     deps = session.dependencies_tuple()
+    index = session.callback_index()
     working = component_props(session, path=path) if props is None else dict(props)
     mounted_ids = tuple(working.keys())
     initial_deps = [dep for dep in deps if _is_initial_for_page(dep, mounted_ids)]
@@ -358,7 +395,7 @@ def run_initial_callbacks(
 
     more_changes, more_blocked = _propagate(
         session,
-        deps,
+        index,
         working,
         tuple(cascade_triggers),
         initial_deltas=tuple(mount_changes),
@@ -375,12 +412,12 @@ def _iter_initial_calls(
     ctx = _LookupContext(working=working, changed_override=())
     for dep in runnable:
         bindings = (
-            enumerate_match_bindings(_match_templates(dep), mounted_ids)
+            enumerate_match_bindings(dep.match_templates(), mounted_ids)
             if dep.pattern_matching
             else ((),)
         )
         for binding in bindings:
-            call = _build_callback_call(dep, binding, ctx)
+            call = _CallbackCall.build_from(dep, binding, ctx)
             if call is not None:
                 yield call
 
@@ -418,57 +455,29 @@ def _input_mounted_for_initial(
     return cid in mounted_set
 
 
-def _is_callback_state(deps: tuple[CallbackSpec, ...], id_: str, prop: str) -> bool:
-    return any(
-        ref.prop == prop and matches_trigger_template(ref.id, id_)
-        for dep in deps
-        for ref in dep.state
-    )
-
-
-type TriggerIndex = dict[tuple[str, str], tuple[tuple[int, CallbackSpec], ...]]
-
-
-def _build_trigger_index(
-    deps: tuple[CallbackSpec, ...],
-) -> tuple[TriggerIndex, tuple[tuple[int, CallbackSpec], ...]]:
-    buckets: dict[tuple[str, str], list[tuple[int, CallbackSpec]]] = {}
-    wildcard_deps: list[tuple[int, CallbackSpec]] = []
-    for idx, dep in enumerate(deps):
-        if dep.pattern_matching or any(canonical_id(r.id) != r.id for r in dep.inputs):
-            wildcard_deps.append((idx, dep))
-            continue
-        seen_keys: set[tuple[str, str]] = set()
-        for ref in dep.inputs:
-            key = (canonical_id(ref.id), ref.prop)
-            if key not in seen_keys:
-                seen_keys.add(key)
-                buckets.setdefault(key, []).append((idx, dep))
-    return {key: tuple(entries) for key, entries in buckets.items()}, tuple(wildcard_deps)
-
-
 def _collect_pending_calls(
-    index: TriggerIndex,
-    wildcard_deps: tuple[tuple[int, CallbackSpec], ...],
+    index: CallbackIndex,
     frontier: tuple[tuple[str, str], ...],
     mounted_ids: Sequence[str],
 ) -> list[_ScheduledCallback]:
     ordered: dict[tuple[int, ConcreteBinding], _ScheduledCallback] = {}
     for trigger in frontier:
-        for idx, dep in index.get(trigger, ()):
+        for idx, dep in index.trigger_index.get(trigger, ()):
             ordered.setdefault((idx, ()), _ScheduledCallback(idx, dep, ()))
-        for idx, dep in wildcard_deps:
-            template_inputs = _template_inputs(dep)
+        for entry in index.wildcard_by_prop.get(trigger[1], ()):
             bindings = bindings_for_trigger(
-                template_inputs, _match_templates(dep), trigger, mounted_ids
+                entry.template_inputs, entry.match_templates, trigger, mounted_ids
             )
             for binding in bindings:
-                ordered.setdefault((idx, binding), _ScheduledCallback(idx, dep, binding))
+                ordered.setdefault(
+                    (entry.dep_idx, binding),
+                    _ScheduledCallback(entry.dep_idx, entry.dep, binding),
+                )
     return [ordered[key] for key in sorted(ordered, key=lambda item: item[0])]
 
 
 def _collect_mount_calls(
-    deps: tuple[CallbackSpec, ...],
+    index: CallbackIndex,
     deltas: tuple[_MountedChildrenChange, ...],
     mounted_ids: Sequence[str],
 ) -> list[_ScheduledCallback]:
@@ -477,67 +486,78 @@ def _collect_mount_calls(
     if not added and not removed:
         return []
 
+    changed_ids = (*added, *removed)
+    mounted_set = set(mounted_ids)
     ordered: dict[tuple[int, ConcreteBinding], _ScheduledCallback] = {}
-    for idx, dep in enumerate(deps):
-        if "_pages_content" in dep.output:
-            continue
-        for call in _on_mount_calls(idx, dep, added, mounted_ids):
-            ordered.setdefault((idx, call.binding), call)
-        for call in _on_multi_membership_calls(idx, dep, (*added, *removed), mounted_ids):
-            ordered.setdefault((idx, call.binding), call)
-    return list(ordered.values())
+    for call in _iter_mount_calls(index, added, changed_ids, mounted_ids, mounted_set):
+        ordered.setdefault((call.dep_idx, call.binding), call)
+    return [ordered[key] for key in sorted(ordered, key=lambda item: item[0])]
+
+
+def _iter_mount_calls(
+    index: CallbackIndex,
+    added: tuple[str, ...],
+    changed_ids: tuple[str, ...],
+    mounted_ids: Sequence[str],
+    mounted_set: set[str],
+) -> Iterator[_ScheduledCallback]:
+    if added:
+        for cid in added:
+            if cid.startswith("_pages_"):
+                continue
+            for idx, dep in index.mount_index.get(cid, ()):
+                yield _ScheduledCallback(idx, dep, (), changed_override=())
+        yield from chain.from_iterable(
+            _on_mount_calls(entry, added, mounted_ids) for entry in index.wildcard_mount_deps
+        )
+    yield from chain.from_iterable(
+        _on_multi_membership_calls(entry, changed_ids, mounted_ids, mounted_set)
+        for entry in index.multi_wildcard_deps
+    )
 
 
 def _on_mount_calls(
-    idx: int,
-    dep: CallbackSpec,
+    entry: WildcardCallbackEntry,
     added: tuple[str, ...],
     mounted_ids: Sequence[str],
 ) -> Iterable[_ScheduledCallback]:
-    if not added or dep.prevent_initial_call:
-        return
-    template_inputs = _template_inputs(dep)
-    match_templates = _match_templates(dep)
     for cid in added:
         if cid.startswith("_pages_"):
             continue
-        for ref in dep.inputs:
-            if not matches_trigger_template(ref.id, cid):
+        for ref_id, ref_prop in entry.template_inputs:
+            if not matches_trigger_template(ref_id, cid):
                 continue
             for binding in bindings_for_trigger(
-                template_inputs, match_templates, (cid, ref.prop), mounted_ids
+                entry.template_inputs, entry.match_templates, (cid, ref_prop), mounted_ids
             ):
-                yield _ScheduledCallback(idx, dep, binding, changed_override=())
+                yield _ScheduledCallback(entry.dep_idx, entry.dep, binding, changed_override=())
 
 
 def _on_multi_membership_calls(
-    idx: int,
-    dep: CallbackSpec,
+    entry: WildcardCallbackEntry,
     changed_ids: tuple[str, ...],
     mounted_ids: Sequence[str],
+    mounted_set: set[str],
 ) -> Iterable[_ScheduledCallback]:
-    mounted_set = set(mounted_ids)
-    if not any(_output_mounted(out, mounted_ids, mounted_set) for out in dep.output_refs):
+    if not any(_output_mounted(out, mounted_ids, mounted_set) for out in entry.dep.output_refs):
         return
-    match_templates = _match_templates(dep)
-    for ref in dep.inputs:
-        if has_wildcard(ref.id, WILDCARD_MULTI) and any(
-            matches_trigger_template(ref.id, cid) for cid in changed_ids
-        ):
-            for binding in enumerate_match_bindings(match_templates, mounted_ids):
-                yield _ScheduledCallback(idx, dep, binding, changed_override=())
-            return
+    if any(
+        matches_trigger_template(ref_id, cid)
+        for ref_id in entry.multi_input_ids
+        for cid in changed_ids
+    ):
+        for binding in enumerate_match_bindings(entry.match_templates, mounted_ids):
+            yield _ScheduledCallback(entry.dep_idx, entry.dep, binding, changed_override=())
 
 
 def _propagate(
     session: AppSession,
-    deps: tuple[CallbackSpec, ...],
+    index: CallbackIndex,
     working: dict[str, JsonObj],
     initial_triggers: tuple[tuple[str, str], ...],
     *,
     initial_deltas: tuple[_MountedChildrenChange, ...] = (),
 ) -> tuple[tuple[OutputChange, ...], tuple[str, ...]]:
-    index, wildcard_deps = _build_trigger_index(deps)
     frontier = initial_triggers
     deltas = initial_deltas
     changes: list[OutputChange] = []
@@ -548,8 +568,8 @@ def _propagate(
     while frontier or deltas:
         mounted_ids = tuple(working.keys())
         pending = _merge_pending(
-            _collect_pending_calls(index, wildcard_deps, frontier, mounted_ids),
-            _collect_mount_calls(deps, deltas, mounted_ids),
+            _collect_pending_calls(index, frontier, mounted_ids),
+            _collect_mount_calls(index, deltas, mounted_ids),
         )
         runnable_calls, blocked = _split_pending_runnable(pending)
         blocked_all.extend(blocked)
@@ -558,7 +578,7 @@ def _propagate(
         next_deltas: list[_MountedChildrenChange] = []
         wave_counted = False
         for scheduled in runnable_calls:
-            call = _build_callback_call(
+            call = _CallbackCall.build_from(
                 scheduled.dep,
                 scheduled.binding,
                 _LookupContext(
@@ -589,18 +609,18 @@ def _propagate(
 
 
 def _merge_pending(
-    primary: list[_ScheduledCallback], mount_calls: list[_ScheduledCallback]
-) -> list[_ScheduledCallback]:
-    merged: dict[tuple[int, ConcreteBinding], _ScheduledCallback] = {
-        (c.dep_idx, c.binding): c for c in primary
-    }
-    for call in mount_calls:
-        merged.setdefault((call.dep_idx, call.binding), call)
-    return list(merged.values())
+    primary: Iterable[_ScheduledCallback], mount_calls: Iterable[_ScheduledCallback]
+) -> Iterator[_ScheduledCallback]:
+    seen: set[tuple[int, ConcreteBinding]] = set()
+    for call in chain(primary, mount_calls):
+        key = (call.dep_idx, call.binding)
+        if key not in seen:
+            seen.add(key)
+            yield call
 
 
 def _split_pending_runnable(
-    pending: list[_ScheduledCallback],
+    pending: Iterable[_ScheduledCallback],
 ) -> tuple[list[_ScheduledCallback], tuple[str, ...]]:
     ok: list[_ScheduledCallback] = []
     blocked: list[str] = []
@@ -610,37 +630,6 @@ def _split_pending_runnable(
         else:
             ok.append(call)
     return ok, tuple(blocked)
-
-
-def _build_callback_call(
-    dep: CallbackSpec,
-    binding: ConcreteBinding,
-    ctx: _LookupContext,
-) -> _CallbackCall | None:
-    mounted_ids = tuple(ctx.working.keys())
-    binding_map = dict(binding)
-    resolved_outputs = _resolve_outputs(dep.output_refs, mounted_ids, binding_map)
-    if resolved_outputs is None:
-        return None
-    outputs, flat_outputs = resolved_outputs
-    if not flat_outputs:
-        return None
-    inputs = _resolve_refs(dep.inputs, mounted_ids, binding_map, ctx)
-    state = _resolve_refs(dep.state, mounted_ids, binding_map, ctx)
-    if inputs is None or state is None:
-        return None
-    changed = _resolve_changed_prop_ids(inputs, ctx)
-    return _CallbackCall(
-        dep=dep,
-        flat_outputs=flat_outputs,
-        body=CallbackBody(
-            output=dep.output,
-            outputs=outputs,
-            inputs=inputs,
-            state=state,
-            changed_prop_ids=changed,
-        ),
-    )
 
 
 def _resolve_outputs(
@@ -732,7 +721,7 @@ def _run_call(
     working: dict[str, JsonObj],
 ) -> tuple[tuple[OutputChange, ...], _MountedChildrenChange]:
     response = session.call_callback(call.body)
-    dep_changes = _changes_for_response(call.dep, call.flat_outputs, response, working)
+    dep_changes = call.changes_for_response(response, working)
     added: list[str] = []
     removed: list[str] = []
     for change in dep_changes:
@@ -830,8 +819,8 @@ def _explore_option(
     outputs: JsonObj = {}
     for dep in criteria.runnable:
         bindings = bindings_for_trigger(
-            _template_inputs(dep),
-            _match_templates(dep),
+            dep.template_inputs(),
+            dep.match_templates(),
             (criteria.id_, criteria.prop),
             mounted_ids,
         )
@@ -855,12 +844,7 @@ def _explore_option(
 
 def triggered_by(session: AppSession, id_: str, prop: str) -> list[CallbackSpec]:
     """Every callback that fires when `id.prop` changes."""
-    cid = canonical_id(id_)
-    return [
-        dep
-        for dep in session.dependencies_tuple()
-        if any(ref.prop == prop and matches_trigger_template(ref.id, cid) for ref in dep.inputs)
-    ]
+    return session.callback_index().triggered_by(canonical_id(id_), prop)
 
 
 def runnable_callbacks(
@@ -877,37 +861,9 @@ def runnable_callbacks(
     return ok, tuple(blocked)
 
 
-def _check_runnable(dep: CallbackSpec) -> None:
+def _ensure_runnable(dep: CallbackSpec) -> None:
     if dep.clientside:
         raise CallbackNotRunnableError(f"cannot run clientside callback {dep.output!r}")
-
-
-def _changes_for_response(
-    dep: CallbackSpec,
-    flat_outputs: tuple[OutputRef, ...],
-    response: CallbackResponse,
-    current: Mapping[str, JsonObj],
-) -> tuple[OutputChange, ...]:
-    if response.prevented:
-        return ()
-    changes = []
-    for out in flat_outputs:
-        entry = response.outputs.get(out.id)
-        if not isinstance(entry, dict) or out.prop not in entry:
-            continue
-        after = entry[out.prop]
-        before = _old_value(out.id, out.prop, current)
-        changes.append(
-            OutputChange(
-                output=dep.output,
-                id=out.id,
-                prop=out.prop,
-                changed=before != after,
-                after=after,
-                before=before,
-            )
-        )
-    return tuple(changes)
 
 
 def _old_value(id_: str, prop: str, current: Mapping[str, JsonObj]) -> JsonValue:
@@ -932,7 +888,7 @@ def parse_set_value(raw: str) -> JsonValue:
         return raw
 
 
-def parse_set_specs(specs: list[str]) -> tuple[InputSetting, ...]:
+def parse_set_specs(specs: Iterable[str]) -> tuple[InputSetting, ...]:
     """['data-dropdown.value=margin'] -> (InputSetting(data-dropdown, value, margin),)"""
     settings = []
     for spec in specs:

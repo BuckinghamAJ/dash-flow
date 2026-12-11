@@ -36,6 +36,7 @@ from dash_flow.errors import (
 )
 from dash_flow.models import (
     CallbackBody,
+    CallbackIndex,
     CallbackResponse,
     CallbackSpec,
     Children,
@@ -77,16 +78,16 @@ class InProcessTransport:
     client: FlaskClient
 
     def get(self, path: str) -> HttpResult:
-        return _to_result(self.client.get(path))
+        return self._to_result(self.client.get(path))
 
     def post(self, path: str, body: JsonObj) -> HttpResult:
-        return _to_result(
+        return self._to_result(
             self.client.post(path, data=to_json(body), content_type="application/json")
         )
 
-
-def _to_result(response: TestResponse) -> HttpResult:
-    return HttpResult(response.status_code, response.get_data())
+    @staticmethod
+    def _to_result(response: TestResponse) -> HttpResult:
+        return HttpResult(response.status_code, response.get_data())
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,9 +96,6 @@ class _HttpTransport:
 
     base_url: str
     timeout: float = 30.0
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "base_url", self.base_url.rstrip("/"))
 
     def get(self, path: str) -> HttpResult:
         return self._request(path)
@@ -152,17 +150,28 @@ class AppSession:
     _deps_cache: tuple[CallbackSpec, ...] | None = field(
         default=None, init=False, repr=False, compare=False
     )
+    _index_cache: CallbackIndex | None = field(default=None, init=False, repr=False, compare=False)
     _nav_cache: CallbackSpec | None = field(default=None, init=False, repr=False, compare=False)
     _nav_checked: bool = field(default=False, init=False, repr=False, compare=False)
 
     def dependencies_tuple(self) -> tuple[CallbackSpec, ...]:
         """Cached tuple of registered callbacks (avoids repeated WSGI fetches and validation)."""
-        if self._deps_cache is None:
-            raw = _check(self.client.get("/_dash-dependencies"), "reading callbacks").get_json()
-            specs = tuple(CallbackSpec.model_validate(dep) for dep in _as_list(raw))
-            # Internal cache on frozen session; app callback graph is immutable per session.
-            object.__setattr__(self, "_deps_cache", specs)
-        return cast("tuple[CallbackSpec, ...]", self._deps_cache)
+        if self._deps_cache is not None:
+            return self._deps_cache
+        raw = _check(self.client.get("/_dash-dependencies"), "reading callbacks").get_json()
+        specs = tuple(CallbackSpec.model_validate(dep) for dep in _as_list(raw))
+        # Internal cache on frozen session; app callback graph is immutable per session.
+        object.__setattr__(self, "_deps_cache", specs)
+        return specs
+
+    def callback_index(self) -> CallbackIndex:
+        """Cached trigger, mount, and state index built from `dependencies_tuple()`."""
+        if self._index_cache is not None:
+            return self._index_cache
+        index = CallbackIndex.from_deps(self.dependencies_tuple())
+        # Internal cache on frozen session; app callback graph is immutable per session.
+        object.__setattr__(self, "_index_cache", index)
+        return index
 
     def dependencies(self) -> list[CallbackSpec]:
         """Every registered callback: output, inputs, state, flags."""
@@ -360,6 +369,10 @@ def _import_spec(spec: str) -> ModuleType:
 
 def _import_file(path: Path) -> ModuleType:
     path = path.resolve()
+    if not path.is_file():
+        raise AppLoadError(
+            f"cannot find {path}; pass --app MODULE:VAR, e.g. --app examples.app:app"
+        )
     module_name = f"dash_flow_user_app_{path.stem}"
     parent = str(path.parent)
     if parent not in sys.path:
@@ -386,4 +399,4 @@ def session(spec: str | None = None) -> AppSession:
 def attach(url: str, *, timeout: float | None = None) -> AppSession:
     """Connect to a running Dash server over HTTP."""
     effective_timeout = timeout if timeout is not None else Config.load().http_timeout
-    return AppSession(client=_HttpTransport(url, timeout=effective_timeout))
+    return AppSession(client=_HttpTransport(url.rstrip("/"), timeout=effective_timeout))

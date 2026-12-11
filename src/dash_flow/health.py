@@ -13,7 +13,7 @@ from itertools import chain
 
 from dash_flow.errors import DashFlowError
 from dash_flow.load import AppSession
-from dash_flow.models import CallbackSpec, Children, JsonObj, iter_nodes
+from dash_flow.models import CallbackSpec, Children, JsonObj, iter_identified_nodes
 from dash_flow.pattern import ComponentIdLike, canonical_id, has_wildcard
 
 
@@ -96,19 +96,14 @@ def _check_pages(pages: PageLayouts) -> Check:
 
 def _tree_ids(trees: Iterable[Children]) -> frozenset[str]:
     """Every component id present in the loaded trees."""
-    return frozenset(
-        canonical_id(node.id) for tree in trees for node in iter_nodes(tree) if node.id is not None
-    )
+    return frozenset(cid for tree in trees for cid, _ in iter_identified_nodes(tree))
 
 
 def _props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
     """id -> props for every component across the already-loaded trees."""
     props_by_id: dict[str, JsonObj] = {}
     for tree in trees:
-        for node in iter_nodes(tree):
-            if node.id is None:
-                continue
-            cid = canonical_id(node.id)
+        for cid, node in iter_identified_nodes(tree):
             if cid not in props_by_id:
                 props_by_id[cid] = node.props
     return props_by_id
@@ -156,10 +151,7 @@ def _check_duplicates(pages: PageLayouts) -> Check:
 def _duplicate_ids(tree: Children) -> frozenset[str]:
     seen: set[str] = set()
     dupes: set[str] = set()
-    for node in iter_nodes(tree):
-        if node.id is None:
-            continue
-        cid = canonical_id(node.id)
+    for cid, _ in iter_identified_nodes(tree):
         if cid in seen:
             dupes.add(cid)
         seen.add(cid)

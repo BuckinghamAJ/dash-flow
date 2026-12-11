@@ -7,6 +7,7 @@ with the callback graph so every component knows what it is wired to.
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -23,7 +24,7 @@ from dash_flow.models import (
     JsonValue,
     WildcardId,
     children_to_json,
-    iter_nodes,
+    iter_identified_nodes,
 )
 from dash_flow.pattern import (
     ComponentIdLike,
@@ -31,6 +32,8 @@ from dash_flow.pattern import (
     has_wildcard,
     matches_trigger_template,
 )
+
+logger = logging.getLogger(__name__)
 
 type ViewTree = NodeView | str | int | float | bool | list[ViewTree] | JsonObj | None
 
@@ -252,7 +255,7 @@ def snapshot(
     fmt="tree": nested, mirrors the page. fmt="flat": one entry per
     component that has an id. frontend=True keeps style/class props.
     """
-    mounted_ids = tuple(canonical_id(node.id) for node in iter_nodes(tree) if node.id is not None)
+    mounted_ids = tuple(cid for cid, _ in iter_identified_nodes(tree))
     role_map = roles(deps, mounted_ids=mounted_ids)
     if fmt == "flat":
         return list(_flat_rows(tree, role_map, frontend=frontend))
@@ -329,10 +332,7 @@ def _simplify(value: JsonValue) -> JsonValue:
 def _flat_rows(
     tree: Children, role_map: dict[str, RoleInfo], *, frontend: bool
 ) -> Iterator[RowView]:
-    for node in iter_nodes(tree):
-        if node.id is None:
-            continue
-        cid = canonical_id(node.id)
+    for cid, node in iter_identified_nodes(tree):
         info = role_map.get(cid)
         yield RowView(
             id=cid,
@@ -423,10 +423,7 @@ def props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
     """id -> props (including serialized children) across multiple component trees."""
     props_by_id: dict[str, JsonObj] = {}
     for tree in trees:
-        for node in iter_nodes(tree):
-            if node.id is None:
-                continue
-            cid = canonical_id(node.id)
+        for cid, node in iter_identified_nodes(tree):
             if cid not in props_by_id:
                 props = dict(node.props)
                 if node.children is not None:
@@ -435,22 +432,22 @@ def props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
     return props_by_id
 
 
+def _iter_component_trees(session: AppSession, *, path: str | None = None) -> Iterator[Children]:
+    if path is not None:
+        yield session.page_layout(path)
+    else:
+        for page_path in session.all_page_paths():
+            try:
+                yield session.page_layout(page_path)
+            except DashFlowError as error:
+                logger.warning("skipping unreachable page %s: %s", page_path, error)
+    if session.is_multi_page():
+        yield session.raw_layout(path if path is not None else "/")
+
+
 def component_props(session: AppSession, *, path: str | None = None) -> dict[str, JsonObj]:
     """id -> props for every component on `path` (or every page when `path` is None)."""
-    trees: list[Children] = []
-    if path is not None:
-        trees.append(session.page_layout(path))
-        if session.is_multi_page():
-            trees.append(session.raw_layout(path))
-        return props_from_trees(trees)
-    for page_path in session.all_page_paths():
-        try:
-            trees.append(session.page_layout(page_path))
-        except DashFlowError:
-            continue
-    if session.is_multi_page():
-        trees.append(session.raw_layout("/"))
-    return props_from_trees(trees)
+    return props_from_trees(_iter_component_trees(session, path=path))
 
 
 def options_for(id_: str, prop: str, props_by_id: Mapping[str, JsonObj]) -> list[JsonValue]:

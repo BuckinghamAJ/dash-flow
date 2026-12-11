@@ -16,6 +16,7 @@ from dash_flow.errors import CallbackNotFoundError
 from dash_flow.health import has_failures, run_checks
 from dash_flow.invoke import InputSetting, apply_setting, invoke
 from dash_flow.load import from_app, session
+from dash_flow.pattern import WildcardKind, has_wildcard, wildcard_kind
 from dash_flow.testing import (
     DashFlowFactory,
     click,
@@ -616,3 +617,42 @@ def test_initial_load_mixed_all_and_plain_output_with_zero_all_matches(
         | set_prop("seed.value", "next")
         | expect_changed("other.children", "other=next")
     )
+
+
+def test_wildcard_kind_none_and_non_wildcard_none_token() -> None:
+    assert wildcard_kind(["MATCH"]) is WildcardKind.MATCH
+    assert wildcard_kind(["ALL"]) is WildcardKind.ALL
+    assert wildcard_kind(["ALLSMALLER"]) is WildcardKind.ALLSMALLER
+    assert wildcard_kind(["NONE"]) is WildcardKind.NONE
+    assert wildcard_kind("plain") is WildcardKind.NONE
+    assert not has_wildcard({"type": "x", "mode": ["NONE"]})
+
+
+def test_input_setting_canonicalizes_id_and_concrete_dict_index_lookup() -> None:
+    setting = InputSetting('{"type": "btn", "index": 0}', "n_clicks", 1)
+    assert setting.id == '{"index":0,"type":"btn"}'
+
+    app = dash.Dash("pm_concrete_dict_index")
+    app.layout = html.Div(
+        [
+            html.Button("Go", id={"type": "btn", "index": 0}, n_clicks=0),
+            html.Div("idle", id="out"),
+        ]
+    )
+
+    @app.callback(
+        Output("out", "children"),
+        Input({"type": "btn", "index": 0}, "n_clicks"),
+        prevent_initial_call=True,
+    )
+    def on_click(clicks: int) -> str:
+        return f"clicks:{clicks}"
+
+    sess = from_app(app)
+    index = sess.callback_index()
+    assert sess.callback_index() is index
+    assert ('{"index":0,"type":"btn"}', "n_clicks") in index.trigger_index
+    assert not index.wildcard_by_prop
+
+    result = apply_setting(sess, setting)
+    assert [(c.id, c.after) for c in result.outputs] == [("out", "clicks:1")]

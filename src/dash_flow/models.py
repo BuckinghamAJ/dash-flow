@@ -6,7 +6,7 @@ into frozen models; everything after that is typed.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import chain
@@ -16,11 +16,15 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from dash_flow.errors import ParseError
 from dash_flow.pattern import (
+    WILDCARD_MATCH_ONLY,
+    WILDCARD_MULTI,
+    ComponentIdLike,
     JsonObj,
     JsonValue,
     WildcardId,
     canonical_id,
     has_wildcard,
+    matches_trigger_template,
     split_output_string,
     wire_id,
 )
@@ -93,6 +97,13 @@ def iter_nodes(tree: Children) -> Iterator[ComponentNode]:
                 stack.append(current.children)
         elif isinstance(current, list):
             stack.extend(reversed(current))
+
+
+def iter_identified_nodes(tree: Children) -> Iterator[tuple[str, ComponentNode]]:
+    """Every `(canonical_id, ComponentNode)` pair for nodes that have an `id`."""
+    for node in iter_nodes(tree):
+        if node.id is not None:
+            yield canonical_id(node.id), node
 
 
 class OutputRef(BaseModel):
@@ -178,6 +189,168 @@ class CallbackSpec(BaseModel):
     @property
     def pattern_matching(self) -> bool:
         return self._pattern_matching
+
+    def template_inputs(self) -> tuple[tuple[ComponentIdLike, str], ...]:
+        """`(input_id, prop)` pairs in callback input order."""
+        return tuple((ref.id, ref.prop) for ref in self.inputs)
+
+    def match_templates(self) -> tuple[ComponentIdLike, ...]:
+        """Component ID templates containing `MATCH` wildcards."""
+        return tuple(
+            item_id
+            for item_id in chain(
+                (out.id for out in self._outputs),
+                (ref.id for ref in self.inputs),
+                (ref.id for ref in self.state),
+            )
+            if has_wildcard(item_id, WILDCARD_MATCH_ONLY)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class WildcardCallbackEntry:
+    """Precomputed metadata for a pattern-matching callback in `CallbackIndex`."""
+
+    dep_idx: int
+    dep: CallbackSpec
+    template_inputs: tuple[tuple[ComponentIdLike, str], ...]
+    match_templates: tuple[ComponentIdLike, ...]
+    multi_input_ids: tuple[ComponentIdLike, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CallbackIndex:
+    """Pre-indexed callback trigger, mount, and state lookup tables for an `AppSession`."""
+
+    trigger_index: Mapping[tuple[str, str], tuple[tuple[int, CallbackSpec], ...]]
+    wildcard_by_prop: Mapping[str, tuple[WildcardCallbackEntry, ...]]
+    mount_index: Mapping[str, tuple[tuple[int, CallbackSpec], ...]]
+    wildcard_mount_deps: tuple[WildcardCallbackEntry, ...]
+    multi_wildcard_deps: tuple[WildcardCallbackEntry, ...]
+    state_keys: frozenset[tuple[str, str]]
+    wildcard_state_by_prop: Mapping[str, tuple[ComponentIdLike, ...]]
+
+    @staticmethod
+    def from_deps(deps: tuple[CallbackSpec, ...]) -> CallbackIndex:
+        """Build a `CallbackIndex` in a single pass over registered callbacks."""
+        trigger_buckets: dict[tuple[str, str], list[tuple[int, CallbackSpec]]] = {}
+        wildcard_by_prop: dict[str, list[WildcardCallbackEntry]] = {}
+        mount_buckets: dict[str, list[tuple[int, CallbackSpec]]] = {}
+        wildcard_mount: list[WildcardCallbackEntry] = []
+        multi_wildcard: list[WildcardCallbackEntry] = []
+        state_keys: set[tuple[str, str]] = set()
+        wildcard_state: dict[str, list[ComponentIdLike]] = {}
+
+        for idx, dep in enumerate(deps):
+            _index_state_refs(dep, state_keys, wildcard_state)
+            if dep.pattern_matching:
+                _index_wildcard_dep(idx, dep, wildcard_by_prop, wildcard_mount, multi_wildcard)
+            else:
+                _index_non_wildcard_dep(idx, dep, trigger_buckets, mount_buckets)
+
+        return CallbackIndex(
+            trigger_index={k: tuple(v) for k, v in trigger_buckets.items()},
+            wildcard_by_prop={k: tuple(v) for k, v in wildcard_by_prop.items()},
+            mount_index={k: tuple(v) for k, v in mount_buckets.items()},
+            wildcard_mount_deps=tuple(wildcard_mount),
+            multi_wildcard_deps=tuple(multi_wildcard),
+            state_keys=frozenset(state_keys),
+            wildcard_state_by_prop={k: tuple(v) for k, v in wildcard_state.items()},
+        )
+
+    def is_trigger(self, cid: str, prop: str) -> bool:
+        """Whether `(cid, prop)` can trigger any registered callback."""
+        if (cid, prop) in self.trigger_index:
+            return True
+        return any(
+            tpl_prop == prop and matches_trigger_template(tpl_id, cid)
+            for entry in self.wildcard_by_prop.get(prop, ())
+            for tpl_id, tpl_prop in entry.template_inputs
+        )
+
+    def is_state(self, cid: str, prop: str) -> bool:
+        """Whether `(cid, prop)` is read as `State` by any registered callback."""
+        if (cid, prop) in self.state_keys:
+            return True
+        return any(
+            matches_trigger_template(tpl_id, cid)
+            for tpl_id in self.wildcard_state_by_prop.get(prop, ())
+        )
+
+    def triggered_by(self, cid: str, prop: str) -> list[CallbackSpec]:
+        """Every callback that fires when `(cid, prop)` changes, in registration order."""
+        matched: dict[int, CallbackSpec] = {
+            idx: dep for idx, dep in self.trigger_index.get((cid, prop), ())
+        }
+        for entry in self.wildcard_by_prop.get(prop, ()):
+            if any(
+                tpl_prop == prop and matches_trigger_template(tpl_id, cid)
+                for tpl_id, tpl_prop in entry.template_inputs
+            ):
+                matched.setdefault(entry.dep_idx, entry.dep)
+        return [matched[idx] for idx in sorted(matched)]
+
+
+def _index_state_refs(
+    dep: CallbackSpec,
+    state_keys: set[tuple[str, str]],
+    wildcard_state: dict[str, list[ComponentIdLike]],
+) -> None:
+    for ref in dep.state:
+        if has_wildcard(ref.id):
+            wildcard_state.setdefault(ref.prop, []).append(ref.id)
+        else:
+            state_keys.add((canonical_id(ref.id), ref.prop))
+
+
+def _index_non_wildcard_dep(
+    idx: int,
+    dep: CallbackSpec,
+    trigger_buckets: dict[tuple[str, str], list[tuple[int, CallbackSpec]]],
+    mount_buckets: dict[str, list[tuple[int, CallbackSpec]]],
+) -> None:
+    seen_keys: set[tuple[str, str]] = set()
+    seen_ids: set[str] = set()
+    for ref in dep.inputs:
+        cid = canonical_id(ref.id)
+        key = (cid, ref.prop)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            trigger_buckets.setdefault(key, []).append((idx, dep))
+        if (
+            not dep.prevent_initial_call
+            and "_pages_content" not in dep.output
+            and cid not in seen_ids
+        ):
+            seen_ids.add(cid)
+            mount_buckets.setdefault(cid, []).append((idx, dep))
+
+
+def _index_wildcard_dep(
+    idx: int,
+    dep: CallbackSpec,
+    wildcard_by_prop: dict[str, list[WildcardCallbackEntry]],
+    wildcard_mount: list[WildcardCallbackEntry],
+    multi_wildcard: list[WildcardCallbackEntry],
+) -> None:
+    entry = WildcardCallbackEntry(
+        dep_idx=idx,
+        dep=dep,
+        template_inputs=dep.template_inputs(),
+        match_templates=dep.match_templates(),
+        multi_input_ids=tuple(ref.id for ref in dep.inputs if has_wildcard(ref.id, WILDCARD_MULTI)),
+    )
+    seen_props: set[str] = set()
+    for ref in dep.inputs:
+        if ref.prop not in seen_props:
+            seen_props.add(ref.prop)
+            wildcard_by_prop.setdefault(ref.prop, []).append(entry)
+    if "_pages_content" in dep.output:
+        return
+    if not dep.prevent_initial_call:
+        wildcard_mount.append(entry)
+    if entry.multi_input_ids:
+        multi_wildcard.append(entry)
 
 
 type WireInput = PropRef | tuple[PropRef, ...]

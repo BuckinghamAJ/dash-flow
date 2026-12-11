@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from enum import StrEnum
 from functools import lru_cache
 from itertools import chain
-from typing import Literal, cast
+from typing import cast
 
 from dash_flow.errors import ParseError
 
@@ -21,12 +22,21 @@ type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValu
 type JsonObj = dict[str, JsonValue]
 type WildcardId = dict[str, JsonValue]
 type ComponentIdLike = str | Mapping[str, JsonValue]
-type WildcardKind = Literal["MATCH", "ALL", "ALLSMALLER"]
 type ConcreteBinding = tuple[tuple[str, JsonValue], ...]
 
-WILDCARD_MATCH: WildcardKind = "MATCH"
-WILDCARD_ALL: WildcardKind = "ALL"
-WILDCARD_ALLSMALLER: WildcardKind = "ALLSMALLER"
+
+class WildcardKind(StrEnum):
+    """Dash pattern-matching wildcard token (or `NONE` for concrete values)."""
+
+    MATCH = "MATCH"
+    ALL = "ALL"
+    ALLSMALLER = "ALLSMALLER"
+    NONE = "NONE"
+
+
+WILDCARD_MATCH: WildcardKind = WildcardKind.MATCH
+WILDCARD_ALL: WildcardKind = WildcardKind.ALL
+WILDCARD_ALLSMALLER: WildcardKind = WildcardKind.ALLSMALLER
 WILDCARD_ANY: frozenset[WildcardKind] = frozenset(
     {WILDCARD_MATCH, WILDCARD_ALL, WILDCARD_ALLSMALLER}
 )
@@ -42,50 +52,51 @@ _MULTI_WRAP = ".."
 _JSON_DECODER = json.JSONDecoder()
 
 
-def wildcard_kind(value: object) -> WildcardKind | None:
-    """Return `'MATCH'`, `'ALL'`, or `'ALLSMALLER'` for a serialized Dash wildcard."""
+def wildcard_kind(value: object) -> WildcardKind:
+    """Return `MATCH`, `ALL`, `ALLSMALLER`, or `NONE` for a serialized Dash wildcard."""
     if isinstance(value, (list, tuple)) and len(value) == 1:
         item = value[0]
         if isinstance(item, str):
-            return _WILDCARD_MAP.get(item)
-    return None
+            return _WILDCARD_MAP.get(item, WildcardKind.NONE)
+    return WildcardKind.NONE
+
+
+def _dump_canonical(obj: Mapping[str, JsonValue]) -> str:
+    return json.dumps(dict(obj), separators=(",", ":"), sort_keys=True)
 
 
 @lru_cache(maxsize=1024)
-def _parse_json_dict_str(raw: str) -> tuple[tuple[str, JsonValue], ...] | None:
-    stripped = raw.strip()
-    if not (stripped.startswith("{") and stripped.endswith("}")):
-        return None
+def _parse_json_dict(stripped: str) -> tuple[tuple[tuple[str, JsonValue], ...], str] | None:
     try:
         parsed = json.loads(stripped)
     except json.JSONDecodeError:
         return None
     if not isinstance(parsed, dict):
         return None
-    return tuple(parsed.items())
+    return tuple(parsed.items()), _dump_canonical(parsed)
+
+
+def _cached_dict_str(raw: str) -> tuple[tuple[tuple[str, JsonValue], ...], str] | None:
+    stripped = raw.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        return None
+    return _parse_json_dict(stripped)
 
 
 def parse_dict_id(raw_id: ComponentIdLike) -> JsonObj | None:
     """Parse a dict component ID or JSON object string into a plain dict, else None."""
     if isinstance(raw_id, Mapping):
         return dict(raw_id)
-    cached = _parse_json_dict_str(raw_id)
-    return dict(cached) if cached is not None else None
-
-
-@lru_cache(maxsize=1024)
-def _canonical_str(raw_id: str) -> str:
-    cached = _parse_json_dict_str(raw_id)
-    if cached is not None:
-        return json.dumps(dict(cached), separators=(",", ":"), sort_keys=True)
-    return raw_id
+    cached = _cached_dict_str(raw_id)
+    return dict(cached[0]) if cached is not None else None
 
 
 def canonical_id(raw_id: ComponentIdLike) -> str:
     """Normalize a string or dict component ID into Dash's canonical string form."""
     if isinstance(raw_id, str):
-        return _canonical_str(raw_id)
-    return json.dumps(dict(raw_id), separators=(",", ":"), sort_keys=True)
+        cached = _cached_dict_str(raw_id)
+        return cached[1] if cached is not None else raw_id
+    return _dump_canonical(raw_id)
 
 
 def wire_id(raw_id: ComponentIdLike) -> str | JsonObj:
@@ -104,32 +115,25 @@ def has_wildcard(raw_id: ComponentIdLike, kinds: frozenset[WildcardKind] = WILDC
     return any(wildcard_kind(val) in kinds for val in parsed.values())
 
 
-def _decode_dict_prefix_or_raise(text: str, full_input: str) -> tuple[str, str]:
+def _decode_dict_prefix(text: str) -> tuple[tuple[str, str], None] | tuple[None, ParseError]:
     try:
         obj, end = _JSON_DECODER.raw_decode(text)
     except json.JSONDecodeError as error:
-        raise ParseError(f"invalid JSON component id in {full_input!r}: {error}") from error
+        return None, ParseError(f"invalid JSON component id in {text!r}: {error}")
     if not isinstance(obj, dict):
-        raise ParseError(f"component id JSON must be an object in {full_input!r}")
-    return canonical_id(obj), text[end:]
-
-
-def _try_decode_dict_prefix(text: str) -> tuple[str, str] | None:
-    if not text.startswith("{"):
-        return None
-    try:
-        obj, end = _JSON_DECODER.raw_decode(text)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    return canonical_id(obj), text[end:]
+        return None, ParseError(f"component id JSON must be an object in {text!r}")
+    return (canonical_id(obj), text[end:]), None
 
 
 def split_target(target: str) -> tuple[str, str, tuple[str, ...]]:
     """Split `'id.prop[.nested...]'` or `'{"type":"x"}.prop[.nested...]'` cleanly."""
     if target.startswith("{"):
-        id_, suffix = _decode_dict_prefix_or_raise(target, target)
+        decoded, err = _decode_dict_prefix(target)
+        if err is not None:
+            raise err
+        if decoded is None:
+            raise ParseError(f"invalid JSON component id in {target!r}")
+        id_, suffix = decoded
         if not suffix.startswith("."):
             raise ParseError(f"expected '.prop' after JSON component id in {target!r}")
         parts = suffix[1:].split(".")
@@ -154,7 +158,12 @@ def split_id_prop(target: str) -> tuple[str, str]:
 def split_set_spec(spec: str) -> tuple[str, str, str]:
     """Split `'id.prop=raw_value'` into `(canonical_id, prop, raw_value)`."""
     if spec.startswith("{"):
-        id_, suffix = _decode_dict_prefix_or_raise(spec, spec)
+        decoded, err = _decode_dict_prefix(spec)
+        if err is not None:
+            raise err
+        if decoded is None:
+            raise ParseError(f"invalid JSON component id in {spec!r}")
+        id_, suffix = decoded
         key_tail, sep, raw = suffix.partition("=")
         if not sep or not key_tail.startswith("."):
             raise ParseError(f"set expects id.prop=value, got {spec!r}")
@@ -193,11 +202,13 @@ def _split_multi_output_segments(inner: str) -> list[str]:
 
 
 def _parse_single_output(segment: str) -> tuple[str, str]:
-    if (decoded := _try_decode_dict_prefix(segment)) is not None:
-        id_, suffix = decoded
-        if suffix.startswith("."):
-            clean_prop = suffix[1:].split("@", 1)[0] or "children"
-            return id_, clean_prop
+    if segment.startswith("{"):
+        decoded, err = _decode_dict_prefix(segment)
+        if err is None and decoded is not None:
+            id_, suffix = decoded
+            if suffix.startswith("."):
+                clean_prop = suffix[1:].split("@", 1)[0] or "children"
+                return id_, clean_prop
     id_, _, prop = segment.rpartition(".")
     clean_prop = (prop or "children").split("@", 1)[0]
     return id_ or segment, clean_prop
@@ -257,14 +268,18 @@ def _key_matches(
     concrete_val: JsonValue,
     binding: Mapping[str, JsonValue],
 ) -> bool:
-    kind = wildcard_kind(template_val)
-    if kind is None:
-        return _values_equal(template_val, concrete_val)
-    if kind == WILDCARD_MATCH:
-        return key not in binding or _values_equal(concrete_val, binding[key])
-    if kind == WILDCARD_ALLSMALLER:
-        return key in binding and _is_smaller(concrete_val, binding[key])
-    return True
+    match wildcard_kind(template_val):
+        case WildcardKind.NONE:
+            return _values_equal(template_val, concrete_val)
+        case WildcardKind.MATCH:
+            return key not in binding or _values_equal(concrete_val, binding[key])
+        case WildcardKind.ALLSMALLER:
+            return key in binding and _is_smaller(concrete_val, binding[key])
+        case WildcardKind.ALL:
+            return True
+
+
+MISSING = object()
 
 
 def matches_trigger_template(template_id: ComponentIdLike, concrete_id: str) -> bool:
@@ -276,7 +291,8 @@ def matches_trigger_template(template_id: ComponentIdLike, concrete_id: str) -> 
     if c_dict is None or t_dict.keys() != c_dict.keys():
         return False
     return all(
-        wildcard_kind(t_val) is not None or _values_equal(t_val, c_dict[key])
+        wildcard_kind(t_val) is not WildcardKind.NONE
+        or _values_equal(t_val, c_dict.get(key, MISSING))
         for key, t_val in t_dict.items()
     )
 
@@ -293,10 +309,10 @@ def extract_match_binding(template_id: ComponentIdLike, concrete_id: str) -> Con
     for key in sorted(t_dict):
         t_val = t_dict[key]
         kind = wildcard_kind(t_val)
-        if kind is None:
+        if kind is WildcardKind.NONE:
             if not _values_equal(t_val, c_dict[key]):
                 return None
-        elif kind == WILDCARD_MATCH:
+        elif kind is WildcardKind.MATCH:
             pairs.append((key, c_dict[key]))
     return tuple(pairs)
 
@@ -310,7 +326,7 @@ def extract_allsmaller_values(template_id: ComponentIdLike, concrete_id: str) ->
     return {
         key: c_dict[key]
         for key, t_val in t_dict.items()
-        if wildcard_kind(t_val) == WILDCARD_ALLSMALLER and key in c_dict
+        if wildcard_kind(t_val) is WildcardKind.ALLSMALLER and key in c_dict
     }
 
 

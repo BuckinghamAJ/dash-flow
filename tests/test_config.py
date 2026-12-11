@@ -11,10 +11,12 @@ from dash import Input, Output, dcc, html
 from test_cli import APP, run_cli
 
 from dash_flow import cli
+from dash_flow.arguments import Arguments
 from dash_flow.config import Config
-from dash_flow.errors import CallbackCycleError, ConfigError
+from dash_flow.daemon.protocol import Command
+from dash_flow.errors import AppLoadError, CallbackCycleError, ConfigError, ParseError
 from dash_flow.invoke import apply_set
-from dash_flow.load import from_app
+from dash_flow.load import from_app, load_app
 from dash_flow.testing import DashFlowFactory, expect
 
 
@@ -218,3 +220,25 @@ def test_compact_flag_and_env_output_single_line_json(monkeypatch: pytest.Monkey
     env_code, env_out = run_cli("pages", "--app", APP)
     assert env_code == 0
     assert env_out == '["/","/counter","/data","/filters"]\n'
+
+
+def test_arguments_from_cli_and_missing_default_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    args = cli._parse(["snapshot", "--path", "/data"])
+    merged = Arguments.from_cli(args, Config(quiet=True, compact=True))
+    assert merged.command is Command.SNAPSHOT
+    assert merged.app == str((tmp_path / "app.py").resolve())
+    assert merged.url is None
+    assert merged.quiet is True
+    assert merged.compact is True
+
+    with pytest.raises(ParseError, match="either --app or --url"):
+        Arguments.from_cli(cli._parse(["pages", "--app", "a:app", "--url", "http://x"]), Config())
+
+    with pytest.raises(ParseError, match="--url cannot be used with serve"):
+        Arguments.from_cli(cli._parse(["serve", "--url", "http://x"]), Config())
+
+    with pytest.raises(AppLoadError, match="cannot find"):
+        load_app(merged.app)

@@ -5,18 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from dash_flow import __version__, commands, daemon, load
+from dash_flow.arguments import Arguments
 from dash_flow.config import Config
-from dash_flow.daemon.protocol import (
-    Command,
-    DaemonConnection,
-    Request,
-    SessionAction,
-)
+from dash_flow.daemon.protocol import Command, DaemonConnection, Request
 from dash_flow.daemon.serve import ServeAction
-from dash_flow.errors import DaemonError, ParseError
+from dash_flow.errors import DaemonError
 from dash_flow.models import JsonObj, JsonValue
 
 
@@ -181,26 +176,22 @@ def _add_serve_parser(sub: argparse._SubParsersAction, common: argparse.Argument
 
 def _dispatch(args: argparse.Namespace) -> int:
     try:
-        config = Config.load()
-        if args.command is Command.SERVE:
-            return _run_serve(args, config)
-        outcome = _run_args(args, config)
+        arguments = Arguments.from_cli(args, Config.load())
+        if arguments.command is Command.SERVE:
+            return _run_serve(arguments)
+        outcome = _run_args(arguments)
     except Exception as error:  # noqa: BLE001 - CLI boundary, report and exit
         print(f"error: {error}", file=sys.stderr)
         return 1
 
     if isinstance(outcome, int):
         return outcome
-    compact = bool(args.compact or config.compact)
-    _print(outcome.payload, compact=compact)
+    _print(outcome.payload, compact=arguments.compact)
     return outcome.exit_code
 
 
-def _run_serve(args: argparse.Namespace, config: Config) -> int:
-    if getattr(args, "url", None):
-        raise ParseError("--url cannot be used with serve")
-    spec = _app_spec(getattr(args, "app", None), config)
-    result = daemon.serve(spec, action=args.serve_action)
+def _run_serve(arguments: Arguments) -> int:
+    result = daemon.serve(arguments.app, action=arguments.serve_action)
     if result.stdout is not None:
         print(result.stdout)
     if result.stderr is not None:
@@ -208,52 +199,26 @@ def _run_serve(args: argparse.Namespace, config: Config) -> int:
     return result.exit_code
 
 
-def _app_spec(cli_app: str | None, config: Config) -> str:
-    """The identity a daemon is keyed by: CLI --app, config.app, or ./app.py's path."""
-    target = cli_app or config.app
-    if target:
-        return str(target)
-    return str(Path("app.py").resolve())
-
-
-def _resolve_target(args: argparse.Namespace, config: Config) -> tuple[str | None, str | None]:
-    """Return (app_arg, url) with precedence: CLI flags > env > pyproject.toml."""
-    cli_app: str | None = getattr(args, "app", None)
-    cli_url: str | None = getattr(args, "url", None)
-    if cli_app and cli_url:
-        raise ParseError("pass either --app or --url, not both")
-    if cli_url:
-        return None, cli_url
-    if cli_app:
-        return cli_app, None
-    if config.url:
-        return None, config.url
-    return config.app, None
-
-
 def _notice(message: str, *, quiet: bool) -> None:
     if not quiet:
         print(message, file=sys.stderr)
 
 
-def _run_args(args: argparse.Namespace, config: Config) -> commands.CommandOutcome | int:
+def _run_args(arguments: Arguments) -> commands.CommandOutcome | int:
     """Auto-attach to the app's daemon; otherwise run in-process as before."""
-    quiet = bool(args.quiet or config.quiet)
-    request = _request_from_args(args, config)
-    app_arg, url = _resolve_target(args, config)
-    if url:
-        return commands.execute(load.attach(url), request)
-    spec = _app_spec(app_arg, config)
-    conn = daemon.try_connect(spec)
+    if arguments.url:
+        return commands.execute(load.attach(arguments.url), arguments.request)
+    conn = daemon.try_connect(arguments.app)
     if conn is not None:
-        return _run_via_daemon(conn, request, app_arg, quiet=quiet)
-    if args.command is Command.SESSION:
+        return _run_via_daemon(conn, arguments.request, arguments.app, quiet=arguments.quiet)
+    if arguments.command is Command.SESSION:
         raise DaemonError("session needs a running daemon; start one with `dash-flow serve`")
     _notice(
-        f"dash-flow: no daemon for {spec}; running in-process (dash-flow serve to start one)",
-        quiet=quiet,
+        f"dash-flow: no daemon for {arguments.app}; running in-process "
+        "(dash-flow serve to start one)",
+        quiet=arguments.quiet,
     )
-    return commands.execute(load.session(app_arg), request)
+    return commands.execute(load.session(arguments.app), arguments.request)
 
 
 def _run_via_daemon(
@@ -277,37 +242,6 @@ def _run_via_daemon(
             quiet=quiet,
         )
     return commands.CommandOutcome(payload=response.result, exit_code=response.exit_code)
-
-
-def _request_from_args(args: argparse.Namespace, config: Config) -> Request:
-    match args.command:
-        case Command.SNAPSHOT:
-            return Request(
-                command=Command.SNAPSHOT,
-                path=args.path,
-                fmt=args.format,
-                frontend=args.frontend,
-            )
-        case Command.INVOKE:
-            return Request(
-                command=Command.INVOKE,
-                output=args.output,
-                set_specs=tuple(args.set_specs),
-            )
-        case Command.SET | Command.EXPLORE:
-            return Request(command=args.command, spec=args.spec)
-        case Command.HEALTH:
-            return Request(
-                command=Command.HEALTH,
-                strict=bool(args.strict or config.health_strict),
-            )
-        case Command.SESSION:
-            return Request(
-                command=Command.SESSION,
-                session=SessionAction(getattr(args, "session_action", "show")),
-            )
-        case _:
-            return Request(command=args.command)
 
 
 def _print(value: JsonValue | JsonObj, *, compact: bool = False) -> None:

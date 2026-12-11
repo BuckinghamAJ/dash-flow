@@ -6,7 +6,7 @@ import os
 import tomllib
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, NamedTuple, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -27,6 +27,11 @@ _ENV_SPECS: tuple[tuple[str, str], ...] = (
     ("compact", "DASH_FLOW_COMPACT"),
     ("xdg_runtime_dir", "XDG_RUNTIME_DIR"),
 )
+
+
+class _EnvEntry(NamedTuple):
+    key: str
+    value: str | None
 
 
 class Config(BaseModel):
@@ -56,7 +61,7 @@ class Config(BaseModel):
             except OSError as error:
                 raise ConfigError(f"failed to read {pyproject}: {error}") from error
             file_key = (str(pyproject), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
-        env_snapshot = tuple(os.environ.get(env_var) for _, env_var in _ENV_SPECS)
+        env_snapshot = tuple(_EnvEntry(key, os.environ.get(env_var)) for key, env_var in _ENV_SPECS)
         return _load_cached(file_key, env_snapshot)
 
     @classmethod
@@ -66,13 +71,13 @@ class Config(BaseModel):
 
 
 @lru_cache(maxsize=32)
-def _load_cached(file_key: FileKey | None, env_snapshot: tuple[str | None, ...]) -> Config:
+def _load_cached(file_key: FileKey | None, env_snapshot: tuple[_EnvEntry, ...]) -> Config:
     merged = _read_pyproject_section(Path(file_key[0])) if file_key is not None else {}
     if "xdg_runtime_dir" in merged:
         raise ConfigError("xdg_runtime_dir can only be set via XDG_RUNTIME_DIR")
-    for (key, _), value in zip(_ENV_SPECS, env_snapshot, strict=True):
-        if value:
-            merged[key] = Path(value) if key == "xdg_runtime_dir" else value
+    for entry in env_snapshot:
+        if entry.value:
+            merged[entry.key] = Path(entry.value) if entry.key == "xdg_runtime_dir" else entry.value
     try:
         return Config.model_validate(merged)
     except ValidationError as error:
