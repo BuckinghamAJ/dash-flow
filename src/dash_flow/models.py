@@ -10,17 +10,23 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import chain
-from typing import NewType, cast
+from typing import NewType
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from dash_flow.errors import ParseError
+from dash_flow.pattern import (
+    JsonObj,
+    JsonValue,
+    WildcardId,
+    canonical_id,
+    has_wildcard,
+    split_output_string,
+    wire_id,
+)
 
 ComponentId = NewType("ComponentId", str)
 
-type JsonValue = str | int | float | bool | list[JsonValue] | dict[str, JsonValue] | None
-type JsonObj = dict[str, JsonValue]
-type WildcardId = dict[str, JsonValue]
 type Children = ComponentNode | str | int | float | bool | list[Children] | JsonObj | None
 
 
@@ -103,7 +109,7 @@ class OutputRef(BaseModel):
 
     def to_wire(self) -> JsonObj:
         """Shape Dash's callback endpoint expects for one output."""
-        return {"id": self.id, "property": self.prop}
+        return {"id": wire_id(self.id), "property": self.prop}
 
 
 class PropRef(BaseModel):
@@ -119,11 +125,11 @@ class PropRef(BaseModel):
 
     @property
     def key(self) -> str:
-        return f"{self.id}.{self.prop}" if isinstance(self.id, str) else "?"
+        return f"{canonical_id(self.id)}.{self.prop}"
 
     def to_wire(self) -> JsonObj:
         """Shape Dash's callback endpoint expects for one input/state."""
-        return {"id": self.id, "property": self.prop, "value": self.value}
+        return {"id": wire_id(self.id), "property": self.prop, "value": self.value}
 
 
 class CallbackSpec(BaseModel):
@@ -145,11 +151,13 @@ class CallbackSpec(BaseModel):
 
     def model_post_init(self, _context: object, /) -> None:
         # Internal precomputation cache on frozen model to avoid reparsing output strings.
-        object.__setattr__(self, "_outputs", _parse_output_tuple(self.output))
+        outputs = _parse_output_tuple(self.output)
+        object.__setattr__(self, "_outputs", outputs)
         object.__setattr__(
             self,
             "_pattern_matching",
-            any(not isinstance(ref.id, str) for ref in chain(self.inputs, self.state)),
+            any(has_wildcard(ref.id) for ref in chain(self.inputs, self.state))
+            or any(has_wildcard(out.id) for out in outputs),
         )
 
     @model_validator(mode="before")
@@ -172,24 +180,42 @@ class CallbackSpec(BaseModel):
         return self._pattern_matching
 
 
+type WireInput = PropRef | tuple[PropRef, ...]
+type WireOutput = OutputRef | tuple[OutputRef, ...]
+
+
+def _wire_input(item: WireInput) -> JsonValue:
+    if isinstance(item, PropRef):
+        return item.to_wire()
+    return [sub.to_wire() for sub in item]
+
+
+def _wire_output(item: WireOutput) -> JsonValue:
+    if isinstance(item, OutputRef):
+        return item.to_wire()
+    return [sub.to_wire() for sub in item]
+
+
 @dataclass(frozen=True, slots=True)
 class CallbackBody:
     """Request body for POST /_dash-update-component."""
 
     output: str
-    inputs: tuple[PropRef, ...]
-    state: tuple[PropRef, ...]
+    inputs: tuple[WireInput, ...]
+    state: tuple[WireInput, ...]
     changed_prop_ids: tuple[str, ...]
+    outputs: tuple[WireOutput, ...] | None = None
 
     def to_wire(self) -> JsonObj:
-        outputs = [ref.to_wire() for ref in _parse_output_tuple(self.output)]
-        # Dash expects one dict for a single-output callback, a list otherwise.
-        wire_outputs = cast("JsonValue", outputs[0] if len(outputs) == 1 else outputs)
+        resolved = self.outputs if self.outputs is not None else _parse_output_tuple(self.output)
+        outputs = [_wire_output(ref) for ref in resolved]
+        # Dash expects one dict (or list for single ALL) for single-output, list otherwise.
+        wire_outputs = outputs[0] if len(outputs) == 1 else outputs
         return {
             "output": self.output,
             "outputs": wire_outputs,
-            "inputs": [ref.to_wire() for ref in self.inputs],
-            "state": [ref.to_wire() for ref in self.state],
+            "inputs": [_wire_input(ref) for ref in self.inputs],
+            "state": [_wire_input(ref) for ref in self.state],
             "changedPropIds": list(self.changed_prop_ids),
         }
 
@@ -222,17 +248,9 @@ class PageInfo:
 
 @lru_cache(maxsize=512)
 def _parse_output_tuple(output: str) -> tuple[OutputRef, ...]:
-    refs: list[OutputRef] = []
-    # Splitting on ".." leaves a stray leading dot on segments that follow
-    # the three-dot separator.
-    for part in output.split(".."):
-        clean = part.lstrip(".")
-        if not clean:
-            continue
-        id_, _, prop = clean.rpartition(".")
-        clean_prop = (prop or "children").split("@", 1)[0]
-        refs.append(OutputRef.model_construct(id=id_ or clean, prop=clean_prop))
-    return tuple(refs)
+    return tuple(
+        OutputRef.model_construct(id=id_, prop=prop) for id_, prop in split_output_string(output)
+    )
 
 
 def parse_output(output: str) -> list[OutputRef]:

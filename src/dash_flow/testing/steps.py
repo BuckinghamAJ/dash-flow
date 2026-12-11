@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 
 from dash_flow.errors import ParseError
 from dash_flow.invoke import InputSetting, OutputChange, apply_setting
 from dash_flow.models import JsonValue
+from dash_flow.pattern import canonical_id, split_id_prop
 from dash_flow.state import SessionState
 from dash_flow.testing.flow import (
     Flow,
@@ -61,10 +62,11 @@ def set_prop(target: str, value: JsonValue) -> Step:
     return _run
 
 
-def click(component_id: str, *, times: int = 1) -> Step:
+def click(component_id: str | Mapping[str, JsonValue], *, times: int = 1) -> Step:
     """Increment `component_id.n_clicks` by 1 (`times` times), running callbacks per click."""
-    desc = f"click({component_id!r}, times={times})"
-    target = f"{component_id}.n_clicks"
+    cid = canonical_id(component_id)
+    desc = f"click({cid!r}, times={times})"
+    target = f"{cid}.n_clicks"
 
     def _run(current: Flow) -> Flow:
         if times < 1:
@@ -124,8 +126,9 @@ def expect_changed(target: str, expected: JsonValue | Matcher | _Unset = _Unset.
         desc = f"expect_changed({target!r}, {expected_str})"
 
     def _run(current: Flow) -> Flow:
-        _split_id_prop(target)
-        last = _last_change_for(current.last_changes, target)
+        cid, prop = split_id_prop(target)
+        canonical_target = f"{cid}.{prop}"
+        last = _last_change_for(current.last_changes, canonical_target)
         if last is None:
             changed_list = ", ".join(f"{c.id}.{c.prop}" for c in current.last_changes if c.changed)
             current.fail(
@@ -145,8 +148,9 @@ def expect_unchanged(target: str) -> Step:
     desc = f"expect_unchanged({target!r})"
 
     def _run(current: Flow) -> Flow:
-        _split_id_prop(target)
-        last = _last_change_for(current.last_changes, target)
+        cid, prop = split_id_prop(target)
+        canonical_target = f"{cid}.{prop}"
+        last = _last_change_for(current.last_changes, canonical_target)
         if last is not None:
             current.fail(
                 desc,
@@ -158,27 +162,26 @@ def expect_unchanged(target: str) -> Step:
     return _run
 
 
-def _expect_presence(component_id: str, *, present: bool) -> Step:
+def _expect_presence(component_id: str | Mapping[str, JsonValue], *, present: bool) -> Step:
+    cid = canonical_id(component_id)
     fn = "expect_present" if present else "expect_absent"
-    desc = f"{fn}({component_id!r})"
+    desc = f"{fn}({cid!r})"
     verb = "present" if present else "absent"
 
     def _run(current: Flow) -> Flow:
-        if current.has_component(component_id) != present:
-            current.fail(
-                desc, f"Expected component {component_id!r} to be {verb} on {current.path!r}"
-            )
+        if current.has_component(cid) != present:
+            current.fail(desc, f"Expected component {cid!r} to be {verb} on {current.path!r}")
         return current.record(desc, "ok")
 
     return _run
 
 
-def expect_present(component_id: str) -> Step:
+def expect_present(component_id: str | Mapping[str, JsonValue]) -> Step:
     """Assert that `component_id` exists on the active page or shell."""
     return _expect_presence(component_id, present=True)
 
 
-def expect_absent(component_id: str) -> Step:
+def expect_absent(component_id: str | Mapping[str, JsonValue]) -> Step:
     """Assert that `component_id` does not exist on the active page or shell."""
     return _expect_presence(component_id, present=False)
 
@@ -202,22 +205,15 @@ def _last_change_for(changes: tuple[OutputChange, ...], target: str) -> OutputCh
     )
 
 
-def _split_id_prop(target: str) -> tuple[str, str]:
-    id_, sep, prop = target.rpartition(".")
-    if not sep or not id_ or not prop:
-        raise ParseError(f"expected 'id.prop', got {target!r}")
-    return id_, prop
-
-
 def _apply_prop_update(current: Flow, target: str, value: JsonValue) -> tuple[Flow, str]:
-    id_, prop = _split_id_prop(target)
+    id_, prop = split_id_prop(target)
     setting = InputSetting(id=id_, prop=prop, value=value)
     prev_props = current.cached_props()
     result = apply_setting(current.app_session(), setting, path=current.path, props=prev_props)
     updates: list[tuple[str, str, JsonValue]] = [(id_, prop, value)]
     updates.extend((c.id, c.prop, c.after) for c in result.outputs)
     next_state = current.state.with_updates(updates)
-    summary_parts = [f"{target}={short_repr(value)}"]
+    summary_parts = [f"{id_}.{prop}={short_repr(value)}"]
     if result.outputs:
         summary_parts.append(summarize_changes(result.outputs))
     next_flow = replace(

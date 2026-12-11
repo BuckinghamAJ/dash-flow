@@ -30,7 +30,7 @@ VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
 VENV_PYTEST = ROOT / ".venv" / "bin" / "pytest"
 RESULTS_PATH = ROOT / "benchmarks" / "results.json"
 CHROMIUM_PATH = Path("/usr/bin/chromium")
-PAGES = ("/", "/analytics", "/workflow", "/inventory")
+PAGES = ("/", "/analytics", "/workflow", "/inventory", "/filters")
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,6 +310,8 @@ def measure_payloads() -> list[PayloadMetric]:
                 page.locator("h1").wait_for()
                 if path == "/analytics":
                     page.locator("#analytics-chart .main-svg").first.wait_for()
+                elif path == "/filters":
+                    page.locator("#pm-summary").wait_for()
                 aria_text = page.locator("body").aria_snapshot()
                 aria_ms = (time.perf_counter() - t3) * 1000.0
                 metrics.append(_payload_entry(path, "playwright_aria", aria_text, aria_ms))
@@ -319,6 +321,8 @@ def measure_payloads() -> list[PayloadMetric]:
                 page.locator("h1").wait_for()
                 if path == "/analytics":
                     page.locator("#analytics-chart .main-svg").first.wait_for()
+                elif path == "/filters":
+                    page.locator("#pm-summary").wait_for()
                 dom_html = page.content()
                 dom_ms = (time.perf_counter() - t4) * 1000.0
                 metrics.append(_payload_entry(path, "playwright_dom_html", dom_html, dom_ms))
@@ -451,6 +455,38 @@ def main() -> None:
                 )
             )
         )
+
+    # 6. Pattern-matching workload (MATCH, ALL, ALLSMALLER, dynamic mount/unmount)
+    pattern_suites = (
+        ("dash_flow", "benchmarks/suites/test_pattern_dash_flow.py", 3),
+        ("playwright", "benchmarks/suites/test_pattern_playwright.py", 2),
+        ("dash_duo", "benchmarks/suites/test_pattern_dash_duo.py", 1),
+    )
+    for tool, path, repeats in pattern_suites:
+        summaries.append(
+            run_suite_benchmark(
+                SuiteSpec(
+                    tool=tool,
+                    scenario="pattern_match_6",
+                    suite_path=path,
+                    test_count=6,
+                    scale=1,
+                    repeats=repeats,
+                )
+            )
+        )
+    summaries.append(
+        run_suite_benchmark(
+            SuiteSpec(
+                tool="dash_flow",
+                scenario="pattern_stress_60",
+                suite_path="benchmarks/suites/test_pattern_dash_flow.py",
+                test_count=60,
+                scale=10,
+                repeats=2,
+            )
+        )
+    )
 
     payload_metrics = measure_payloads()
 

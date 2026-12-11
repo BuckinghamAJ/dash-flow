@@ -33,6 +33,7 @@ ALLOWED_EXTRA_MODELS: frozenset[tuple[str, str]] = frozenset(
 MODULE_LAYERS: dict[str, int] = {
     "dash_flow.errors": 0,
     "dash_flow.config": 0,
+    "dash_flow.pattern": 0,
     "dash_flow.models": 0,
     "dash_flow.load": 1,
     "dash_flow.layout": 1,

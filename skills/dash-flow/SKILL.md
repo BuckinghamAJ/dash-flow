@@ -42,4 +42,4 @@ Commands auto-attach when a daemon is running for the target app.
 1. Run `dash-flow health` after edits to catch broken IDs, missing defaults, or import errors immediately.
 2. Run `dash-flow snapshot --path <path>` to inspect component IDs and callback wiring before editing.
 3. Verify callback logic with `dash-flow set` or `dash-flow explore` instead of starting a browser.
-4. Note: Clientside and pattern-matching (`MATCH`/`ALL`) callbacks are flagged in `callbacks`/`not_run` and cannot be executed by `dash-flow`.
+4. Dict IDs & pattern matching (`MATCH`/`ALL`/`ALLSMALLER`) work directly via JSON IDs (e.g. `dflow set '{"type":"filter-select","index":0}.value=east'`). Clientside callbacks are flagged in `callbacks`/`not_run` and cannot be executed by `dash-flow`.

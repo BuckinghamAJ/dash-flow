@@ -15,6 +15,7 @@ from dash_flow.errors import OptionsNotFoundError
 from dash_flow.layout import component_props, options_for
 from dash_flow.load import AppSession
 from dash_flow.models import CallbackSpec, JsonObj, PropRef
+from dash_flow.pattern import canonical_id, has_wildcard
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +58,6 @@ def _summary(dep: CallbackSpec, props_by_id: Mapping[str, JsonObj]) -> CallbackS
     notes = []
     if dep.clientside:
         notes.append("clientside: cannot be run by dash-flow")
-    if dep.pattern_matching:
-        notes.append("pattern matching: cannot be run by dash-flow")
     return CallbackSummary(
         output=dep.output,
         inputs=tuple(dep.inputs),
@@ -73,10 +72,11 @@ def _input_values(refs: Iterable[PropRef], props_by_id: Mapping[str, JsonObj]) -
     """{"id.prop": [allowed values]} from options/values props."""
     values: JsonObj = {}
     for ref in refs:
-        if not isinstance(ref.id, str):
+        if has_wildcard(ref.id):
             continue
+        cid = canonical_id(ref.id)
         try:
-            options = options_for(ref.id, ref.prop, props_by_id)
+            options = options_for(cid, ref.prop, props_by_id)
         except OptionsNotFoundError:
             continue
         values[ref.key] = options

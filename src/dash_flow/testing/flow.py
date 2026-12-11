@@ -14,6 +14,7 @@ from dash_flow.invoke import OutputChange, run_initial_callbacks
 from dash_flow.layout import component_props, props_from_trees
 from dash_flow.load import AppSession, attach, from_app, session
 from dash_flow.models import Children, JsonObj, JsonValue
+from dash_flow.pattern import canonical_id, split_target
 from dash_flow.state import SessionState, StatefulAppSession, overlay_tree
 
 type Step = Callable[[Flow], Flow]
@@ -100,10 +101,7 @@ class Flow:
 
     def resolve(self, target: str) -> tuple[bool, JsonValue]:
         """Resolve `"id.prop"` or nested `"id.prop.key.0"` against current page props."""
-        parts = target.split(".")
-        if len(parts) < 2 or not parts[0] or not parts[1]:
-            raise ParseError(f"target must be 'id.prop' or 'id.prop.path', got {target!r}")
-        id_, prop, *rest = parts
+        id_, prop, rest = split_target(target)
         comp = self.cached_props().get(id_)
         if comp is None:
             return False, None
@@ -111,15 +109,15 @@ class Flow:
             if prop == "n_clicks" and not rest:
                 return True, 0
             return False, None
-        return _walk_path(comp[prop], rest)
+        return _walk_path(comp[prop], list(rest))
 
     def get(self, target: str) -> JsonValue:
         """Read `"id.prop"` or nested `"id.prop.key.0"`, returning None if missing."""
         return self.resolve(target)[1]
 
-    def has_component(self, component_id: str) -> bool:
+    def has_component(self, component_id: str | Mapping[str, JsonValue]) -> bool:
         """Whether `component_id` is currently mounted on the active page or shell."""
-        return component_id in self.cached_props()
+        return canonical_id(component_id) in self.cached_props()
 
     def record(self, description: str, summary: str) -> Flow:
         """Return a new Flow with one trace entry appended."""

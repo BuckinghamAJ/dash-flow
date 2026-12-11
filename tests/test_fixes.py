@@ -137,10 +137,10 @@ def test_explore_crawls_pages_once_not_per_option() -> None:
     results = explore(sess, "data-dropdown.value")
     assert len(results) == 2
 
-    # 3 pages crawled once (3 nav callbacks) + 2 dropdown options (2 graph callbacks) = 5 total.
+    # 4 pages crawled once (4 nav callbacks) + 2 dropdown options (2 graph callbacks) = 6 total.
     nav_calls = [out for out in transport.posts if "_pages_content" in out]
     graph_calls = [out for out in transport.posts if "data-graph.figure" in out]
-    assert len(nav_calls) == 3
+    assert len(nav_calls) == 4
     assert len(graph_calls) == 2
 
 

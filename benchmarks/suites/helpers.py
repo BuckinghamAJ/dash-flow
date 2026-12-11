@@ -24,6 +24,14 @@ DENSE_CASES = (
     ("latency", "smb"),
     ("conversion", "all"),
 )
+PATTERN_CASES: tuple[tuple[str, str], ...] = (
+    ("latam", "apac"),
+    ("eu", "latam"),
+    ("apac", "na"),
+    ("latam", "na"),
+    ("eu", "apac"),
+    ("apac", "latam"),
+)
 
 
 def bench_scale() -> int:
@@ -55,13 +63,30 @@ def expected_inventory_summary(warehouse: str, threshold: int) -> str:
     return f"warehouse={warehouse} | threshold={threshold} | matches={count}"
 
 
+def pm_id(comp_type: str, index: int) -> str:
+    return f'{{"index":{index},"type":"{comp_type}"}}'
+
+
+def css_id(component_id: str) -> str:
+    if component_id.startswith("{"):
+        return f"[id='{component_id}']"
+    return f"#{component_id}"
+
+
+def expected_pm_summary(values: tuple[str, ...]) -> str:
+    parts = ", ".join(f"{idx}={val}" for idx, val in enumerate(values))
+    return f"Rules ({len(values)}): {parts}"
+
+
 def pw_select_dropdown(page: Page, dropdown_id: str, value: str) -> None:
-    page.locator(f"#{dropdown_id}").click()
-    option = page.locator(
-        f".dash-dropdown-options label.dash-dropdown-option:has(input[value='{value}'])"
-    )
+    page.locator(css_id(dropdown_id)).click()
+    options = page.locator(".dash-dropdown-options")
+    option = options.locator(f"label.dash-dropdown-option:has(input[value='{value}'])")
     option.wait_for(state="visible")
     option.click()
+    if options.is_visible():
+        page.keyboard.press("Escape")
+    options.wait_for(state="hidden")
 
 
 def pw_select_radio(page: Page, radio_id: str, value: str) -> None:
@@ -74,7 +99,7 @@ def duo_select_dropdown(dash_duo: DashComposite, dropdown_id: str, value: str) -
     from selenium.webdriver.support import expected_conditions as EC
     from selenium.webdriver.support.ui import WebDriverWait
 
-    dash_duo.wait_for_element(f"#{dropdown_id}").click()
+    dash_duo.wait_for_element(css_id(dropdown_id)).click()
     selector = f"div.dash-dropdown-options label.dash-dropdown-option input[value='{value}']"
     wait = WebDriverWait(dash_duo.driver, 10)
     option_input = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))

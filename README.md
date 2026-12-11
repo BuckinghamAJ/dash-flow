@@ -47,23 +47,25 @@ Calling Dash callbacks directly in Python misses layout wiring, `State` lookups,
 
 ## Benchmarks
 
-Benchmarked against a 4-page Dash app ([`benchmarks/app/`](https://github.com/BuckinghamAJ/dash-flow/blob/main/benchmarks/app/app.py)) with `dcc.Store` cascades, dynamic `children`, `PreventUpdate`/`no_update`, a 25-SKU filter table, and a 500-point × 3-trace Plotly figure (Linux x86_64, Python 3.12, Dash 4.5.2, Chromium 158):
+Benchmarked against a 5-page Dash app ([`benchmarks/app/`](https://github.com/BuckinghamAJ/dash-flow/blob/main/benchmarks/app/app.py)) with `dcc.Store` cascades, dynamic `children`, `PreventUpdate`/`no_update`, a 25-SKU filter table, pattern-matching alert rules (`MATCH`, `ALL`, `ALLSMALLER`), and a 500-point × 3-trace Plotly figure (Linux x86_64, Python 3.12, Dash 4.5.2, Chromium 158):
 
 ![dash-flow vs Playwright vs Dash Selenium benchmarks](https://raw.githubusercontent.com/BuckinghamAJ/dash-flow/main/docs/assets/benchmark_headline.png)
 
 | Workload | `dash-flow` (in-process) | Playwright (Chromium) | `dash[testing]` (`dash_duo` / Selenium) |
 |---|---|---|---|
-| **Core 6-test workflow suite** | **2.63 s** (`91.5 MB` RSS) | 12.41 s (**4.7x slower**, `1,317 MB`) | 45.82 s (**17.5x slower**, `1,418 MB`) |
-| **60-test scaled suite** | **3.16 s** (`92.1 MB` RSS) | 87.26 s (**27.6x slower**, `1,408 MB`) | 422.67 s (**133.6x slower**, `1,471 MB`) |
-| **240-test heavy-load stress** | **5.90 s** (`24.6 ms/test`, `93.2 MB`) | *not run (~5.8 min est.)* | *not run (~28 min est.)* |
-| **Dense 500-pt chart (6 updates)** | **2.88 s** (`91.7 MB` RSS) | 22.95 s (**8.0x slower**, `1,357 MB`) | 65.44 s (**22.7x slower**, `1,445 MB`) |
-| **AI agent inspection (4 pages)** | **1,263 est. tokens** (`9.5 ms`, `dflow snapshot`) | 104,506 est. tokens (`1,060 ms`, DOM HTML) | — |
+| **Core 6-test workflow suite** | **3.01 s** (`91.7 MB` RSS) | 13.29 s (**4.4x slower**, `1,316 MB`) | 46.58 s (**15.5x slower**, `1,422 MB`) |
+| **60-test scaled suite** | **3.27 s** (`92.4 MB` RSS) | 84.97 s (**26.0x slower**, `1,389 MB`) | 420.84 s (**128.8x slower**, `1,465 MB`) |
+| **240-test heavy-load stress** | **6.79 s** (`28.3 ms/test`, `93.7 MB`) | *not run (~5.7 min est.)* | *not run (~28 min est.)* |
+| **Pattern-matching suite (6 tests)** | **2.79 s** (`91.9 MB` RSS) | 12.79 s (**4.6x slower**, `1,267 MB`) | 86.37 s (**31.0x slower**, `1,358 MB`) |
+| **Pattern-matching stress (60 tests)** | **7.20 s** (`119.9 ms/test`, `92.8 MB`) | *not run (~2.1 min est.)* | *not run (~14.4 min est.)* |
+| **Dense 500-pt chart (6 updates)** | **2.45 s** (`92.0 MB` RSS) | 22.26 s (**9.1x slower**, `1,346 MB`) | 64.86 s (**26.5x slower**, `1,429 MB`) |
+| **AI agent inspection (5 pages)** | **2,469 est. tokens** (`7.55 ms`, `dflow snapshot`) | 126,346 est. tokens (`1,206 ms`, DOM HTML) | — |
 
 > **Notes:**
-> - **240-test stress run:** Browser runs were capped at 60 tests so the harness stays practical to re-run; extrapolating linearly from the 60-test runs (`~1.45 s/test` Playwright, `~7.04 s/test` `dash_duo`), 240 tests would take ~5.8 min and ~28 min respectively.
-> - **Scope:** `dash-flow` tests server-side callbacks, layout wiring, and state propagation in-process; clientside JS callbacks, computed CSS, and browser-only rendering still require a real browser such as Playwright.
+> - **Stress runs:** Browser runs were capped at 60 tests for the core workflow (and 6 tests for pattern matching) so the harness stays practical to re-run; extrapolating linearly from the measured runs, 240 core workflow tests would take ~5.7 min (Playwright) and ~28 min (`dash_duo`), and 60 pattern-matching tests would take ~2.1 min and ~14.4 min respectively.
+> - **Scope:** `dash-flow` tests server-side callbacks (including `MATCH`/`ALL`/`ALLSMALLER`), layout wiring, and state propagation in-process; clientside JS callbacks, computed CSS, and browser-only rendering still require a real browser such as Playwright.
 
-See **[`docs/benchmarks.md`](https://github.com/BuckinghamAJ/dash-flow/blob/main/docs/benchmarks.md)** for full methodology, heavy-load scaling curves, dense-chart & per-page token breakdowns, and reproduction commands (`uv sync --group bench`).
+See **[`docs/benchmarks.md`](https://github.com/BuckinghamAJ/dash-flow/blob/main/docs/benchmarks.md)** for full methodology, heavy-load scaling curves, pattern-matching & dense-chart breakdowns, per-page token tables, and reproduction commands (`uv sync --group bench`).
 
 ---
 
@@ -376,7 +378,7 @@ Whether you run tests with `dash_flow` or drive the app from the CLI, the core e
 5. **`PreventUpdate` vs. `no_update` vs. `None`**:
    - HTTP `204` (`PreventUpdate`) aborts downstream cascades and keeps prior state intact.
    - `dash.no_update` omits individual properties from the response so they stay unchanged, while an explicit `None` updates the property and triggers downstream callbacks.
-6. **Dynamic `children` overlay**: When a callback writes `children` (text, a component dict, or a list of components), `overlay_tree(...)` parses and mounts the new `ComponentNode` subtree into the session layout so subsequent snapshots, lookups, and clicks can target newly created IDs immediately.
+6. **Dynamic `children` & pattern matching (`MATCH`, `ALL`, `ALLSMALLER`)**: When a callback writes `children` (text, a component dict, or a list of components), `overlay_tree(...)` and the propagation engine mount/unmount child components in session state so snapshots, lookups, clicks, and `MATCH` / `ALL` / `ALLSMALLER` wildcard callbacks resolve against the active DOM tree automatically.
 7. **`allow_duplicate=True` & default props**: Strips Dash's `@hash` duplicate-output suffixes cleanly, resolves exact output IDs first before substring matching, and fills missing `n_clicks` props with `0` so agents and tests never have to guess starting click counts.
 
 ---
@@ -578,7 +580,7 @@ Example (`dash-flow snapshot --path /data --app examples.app:app`):
 
 ### `dash-flow callbacks`
 
-Lists every registered callback with `output`, `inputs`, `state`, `input_values` (extracted from component `options`/`values` props), `notes` (e.g., clientside or pattern-matching warnings), and `clientside`:
+Lists every registered callback with `output`, `inputs`, `state`, `input_values` (extracted from component `options`/`values` props), `notes` (e.g., clientside warnings), and `clientside`:
 
 ```json
 [
@@ -723,7 +725,7 @@ dflow -q explore data-dropdown.value --app examples.app:app \
 dflow -q set counter-btn.n_clicks=3 --app examples.app:app \
   | jq -e '.outputs[] | select(.id == "counter-output" and .changed == true and .after == "Clicks: 3")'
 
-# 5. Audit callbacks that dash-flow cannot execute headlessly (clientside / pattern-matching)
+# 5. Audit callbacks that dash-flow cannot execute headlessly (clientside)
 dflow -q callbacks --app examples.app:app \
   | jq '[.[] | select(.notes != null) | {output, notes}]'
 ```
@@ -742,7 +744,7 @@ You can—`dash-flow` is built on `/_dash-layout`, `/_dash-dependencies`, and `/
 | Props with default values (such as `n_clicks`) can be omitted from raw layout JSON. | Missing `n_clicks` props are filled in as `0` automatically. |
 | `/_dash-update-component` is stateless and executes one callback per POST. | `SessionState` (`dash-flow serve` / `Flow`) remembers prior inputs/outputs, propagates cascades with `changedPropIds`, and mounts dynamic `children`. |
 | `/_dash-layout` does not validate cross-page callback IDs, duplicates, or starting values. | `dash-flow health` loads every registered page and verifies component IDs, duplicates, and starting values (exiting `1` on failure). |
-| Clientside and pattern-matching callbacks cannot be invoked directly over `/_dash-update-component`. | Flagged up front in `dash-flow callbacks`, `dash-flow health`, `not_run`, and `Flow.last_not_run`. |
+| Clientside callbacks cannot be invoked directly over `/_dash-update-component`, and pattern-matching callbacks require resolving mounted wildcard IDs. | Clientside callbacks are flagged up front (`dash-flow callbacks`, `health`, `not_run`); server-side `MATCH`/`ALL`/`ALLSMALLER` wildcards and dict IDs are resolved automatically against mounted components. |
 
 ---
 
@@ -781,7 +783,7 @@ All expected failures raise typed subclasses of `DashFlowError` from `dash_flow.
 | `TransportError` | Failed HTTP/test-client call or non-200 Dash endpoint error |
 | `ParseError` | Malformed Dash payload or invalid CLI/prop specification |
 | `CallbackNotFoundError` | Requested callback output does not exist or is ambiguous |
-| `CallbackNotRunnableError` | Callback cannot be executed headlessly (clientside or pattern matching) |
+| `CallbackNotRunnableError` | Callback cannot be executed headlessly (clientside) |
 | `OptionsNotFoundError` | Component property has no selectable `options`/`values` list |
 | `DaemonError` | Failed to start, reach, or communicate with the `dash-flow serve` daemon |
 | `CallbackCycleError` | Cascading callbacks exceeded `max_cascade_steps` |
@@ -791,8 +793,8 @@ All expected failures raise typed subclasses of `DashFlowError` from `dash_flow.
 
 ## Known Limitations
 
-- **Clientside callbacks**: JavaScript callbacks (`clientside_function`) require a JS runtime and cannot be executed by `dash-flow`. They are flagged in `dash-flow callbacks`, `dash-flow health` (`warn`), `not_run`, and `Flow.last_not_run`.
-- **Pattern-matching callbacks (`MATCH`, `ALL`, `ALLSMALLER`)**: Wildcard callback IDs are surfaced in `callbacks` notes and skipped in `not_run` / `last_not_run`.
+- **Clientside callbacks**: JavaScript callbacks (`clientside_function`)—including clientside pattern-matching callbacks—require a JS runtime and cannot be executed by `dash-flow`. They are flagged in `dash-flow callbacks`, `dash-flow health` (`warn`), `not_run`, and `Flow.last_not_run`.
+- **`dash.Patch()` partial updates**: Server-side callbacks returning `Patch()` emit frontend patch instructions (`__dash_patch_update`) that are applied in the browser rather than replacing the full prop value in-process; return full `children` lists when testing dynamic mounts in `dash-flow`.
 - **Visual / browser-only behavior**: Computed CSS, responsive layout geometry, and custom browser JS require a real browser; use `dash-flow snapshot --frontend` when you need `style`/`className` props.
 - **Attach mode (`--url`) metadata**: Because a running Dash server does not expose `dash.page_registry`, `dash-flow pages` and `dash-flow health` require `--app`.
 - **Daemon mode OS support**: `dash-flow serve` requires a POSIX system (Linux/macOS); in-process CLI commands, `--url` attach mode, and `dash_flow.testing` work cross-platform.
@@ -801,7 +803,7 @@ All expected failures raise typed subclasses of `DashFlowError` from `dash_flow.
 
 ## Development & Contributing
 
-Try `dash-flow` against the multi-page example app in [`examples/app.py`](https://github.com/BuckinghamAJ/dash-flow/blob/main/examples/app.py) (`/` home, `/counter`, `/data`):
+Try `dash-flow` against the multi-page example app in [`examples/app.py`](https://github.com/BuckinghamAJ/dash-flow/blob/main/examples/app.py) (`/` home, `/counter`, `/data`, `/filters`):
 
 ```sh
 uv sync

@@ -142,7 +142,7 @@ def plot_headline(
             color="#1E293B",
         )
 
-    # Panel C: AI agent payload tokens (4-page total, log scale)
+    # Panel C: AI agent payload tokens (5-page total, log scale)
     ax = axes[2]
     _style_axis(ax)
     totals = _payload_totals(payloads)
@@ -158,7 +158,7 @@ def plot_headline(
     bars = ax.bar(xm, tokens, width=0.58, color=[METHOD_COLORS[m] for m in methods])
     ax.set_yscale("log")
     ax.set_title(
-        "AI Agent Payload Size (4 Pages)\n(Est. tokens, ~4 chars/token, log scale)", pad=10
+        "AI Agent Payload Size (5 Pages)\n(Est. tokens, ~4 chars/token, log scale)", pad=10
     )
     ax.set_ylabel("Estimated tokens (log scale)")
     ax.set_xticks(xm, [METHOD_LABELS[m] for m in methods], fontsize=8)
@@ -176,7 +176,7 @@ def plot_headline(
         )
 
     fig.suptitle(
-        "OpsPulse 4-Page Dash App Benchmark: dash-flow vs Playwright vs dash[testing] (Selenium)",
+        "OpsPulse 5-Page Dash App Benchmark: dash-flow vs Playwright vs dash[testing] (Selenium)",
         fontsize=13,
         fontweight="bold",
         color="#0F172A",
@@ -298,7 +298,7 @@ def plot_heavy_and_payload(
     # Right panel: Per-page payload size in KB
     ax = axes[1]
     _style_axis(ax)
-    pages = ("/", "/analytics", "/workflow", "/inventory")
+    pages = ("/", "/analytics", "/workflow", "/inventory", "/filters")
     methods = (
         "dflow_snapshot_tree",
         "dflow_snapshot_flat",
@@ -336,6 +336,103 @@ def plot_heavy_and_payload(
     plt.close(fig)
 
 
+def plot_pattern_matching(
+    suite_map: dict[tuple[str, str], dict[str, Any]],
+    payloads: list[dict[str, Any]],
+) -> None:
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.0), constrained_layout=True)
+
+    # Left panel: Pattern-matching suite runtime (6 tests)
+    ax = axes[0]
+    _style_axis(ax)
+    tools = ("dash_flow", "playwright", "dash_duo")
+    x = np.arange(len(tools))
+    runtimes = [suite_map[("pattern_match_6", t)]["median_s"] for t in tools]
+    rss_vals = [suite_map[("pattern_match_6", t)]["median_peak_rss_mb"] for t in tools]
+    base_rt = runtimes[0]
+    bars = ax.bar(x, runtimes, width=0.52, color=[TOOL_COLORS[t] for t in tools])
+    ax.set_title(
+        "Pattern-Matching Suite (6 tests: MATCH / ALL / ALLSMALLER)\n(Lower is faster)", pad=10
+    )
+    ax.set_ylabel("Wall-clock seconds")
+    ax.set_xticks(x, [TOOL_LABELS[t] for t in tools])
+    ax.set_ylim(0, max(runtimes) * 1.28)
+    for bar, rt, mem in zip(bars, runtimes, rss_vals, strict=True):
+        ratio = rt / base_rt if base_rt > 0 else 1.0
+        speed_note = "baseline" if ratio < 1.05 else f"{ratio:.1f}x slower"
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            rt + max(runtimes) * 0.025,
+            f"{rt:.2f}s ({speed_note})\n{mem:.0f} MB RSS",
+            ha="center",
+            va="bottom",
+            fontsize=8.3,
+            fontweight="bold",
+            color="#1E293B",
+        )
+
+    pm_stress = suite_map.get(("pattern_stress_60", "dash_flow"))
+    if pm_stress is not None:
+        note = (
+            f"60-test pattern-matching stress:\n"
+            f"dash-flow: {pm_stress['median_s']:.2f}s "
+            f"({pm_stress['ms_per_test']:.1f} ms/test, "
+            f"{pm_stress['median_peak_rss_mb']:.0f} MB RSS)"
+        )
+        ax.text(
+            0.03,
+            0.84,
+            note,
+            transform=ax.transAxes,
+            fontsize=8.3,
+            color="#0F172A",
+            bbox={
+                "boxstyle": "round,pad=0.45",
+                "facecolor": "#F0FDFA",
+                "edgecolor": "#0F766E",
+                "linewidth": 1.0,
+            },
+        )
+
+    # Right panel: /filters page AI agent payload tokens (log scale)
+    ax = axes[1]
+    _style_axis(ax)
+    filters_lookup = {p["method"]: p for p in payloads if p["page"] == "/filters"}
+    methods = (
+        "dflow_snapshot_tree",
+        "dflow_snapshot_flat",
+        "playwright_aria",
+        "raw_dash_json",
+        "playwright_dom_html",
+    )
+    xm = np.arange(len(methods))
+    tokens = [filters_lookup[m]["est_tokens"] for m in methods]
+    latencies = [filters_lookup[m]["latency_ms"] for m in methods]
+    bars = ax.bar(xm, tokens, width=0.58, color=[METHOD_COLORS[m] for m in methods])
+    ax.set_yscale("log")
+    ax.set_title(
+        "/filters Pattern-Matching Page Payload\n(Est. tokens, ~4 chars/token, log scale)", pad=10
+    )
+    ax.set_ylabel("Estimated tokens (log scale)")
+    ax.set_xticks(xm, [METHOD_LABELS[m] for m in methods], fontsize=8)
+    ax.set_ylim(50, max(tokens) * 3.8)
+    for bar, tok, lat in zip(bars, tokens, latencies, strict=True):
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            tok * 1.18,
+            f"{int(tok):,}\n({lat:.0f} ms)",
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            fontweight="bold",
+            color="#1E293B",
+        )
+
+    out_path = ASSETS_DIR / "benchmark_pattern_matching.png"
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+
+
 def main() -> None:
     _configure_style()
     ASSETS_DIR.mkdir(parents=True, exist_ok=True)
@@ -346,6 +443,7 @@ def main() -> None:
     plot_headline(suite_map, payloads)
     plot_scaling(suite_map)
     plot_heavy_and_payload(suite_map, payloads)
+    plot_pattern_matching(suite_map, payloads)
     print(f"Generated charts in {ASSETS_DIR}")
 
 

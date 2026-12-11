@@ -18,7 +18,8 @@ app.layout = dash.html.Div(
             [
                 dash.html.A("Home", href="/", style={"marginRight": "1rem"}),
                 dash.html.A("Counter", href="/counter", style={"marginRight": "1rem"}),
-                dash.html.A("Data", href="/data"),
+                dash.html.A("Data", href="/data", style={"marginRight": "1rem"}),
+                dash.html.A("Filters", href="/filters"),
             ],
             style={
                 "padding": "1rem",

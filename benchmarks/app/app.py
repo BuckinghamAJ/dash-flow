@@ -24,6 +24,7 @@ app.layout = html.Div(
                 html.A("Analytics", href="/analytics", id="nav-analytics"),
                 html.A("Workflow", href="/workflow", id="nav-workflow"),
                 html.A("Inventory", href="/inventory", id="nav-inventory"),
+                html.A("Filters", href="/filters", id="nav-filters"),
             ],
             style={
                 "padding": "0.75rem 1rem",

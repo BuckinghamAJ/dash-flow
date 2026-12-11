@@ -28,6 +28,58 @@
     "clientside": false
   },
   {
+    "output": "filter-list.children",
+    "inputs": [
+      {
+        "id": "add-filter-btn",
+        "prop": "n_clicks"
+      },
+      {
+        "id": "remove-filter-btn",
+        "prop": "n_clicks"
+      }
+    ],
+    "state": [
+      {
+        "id": "filter-list",
+        "prop": "children"
+      }
+    ],
+    "clientside": false
+  },
+  {
+    "output": "..{\"index\":[\"MATCH\"],\"type\":\"filter-label\"}.children...{\"index\":[\"MATCH\"],\"type\":\"filter-history\"}.children..",
+    "inputs": [
+      {
+        "id": "{\"index\":[\"MATCH\"],\"type\":\"filter-select\"}",
+        "prop": "value"
+      }
+    ],
+    "state": [
+      {
+        "id": "{\"index\":[\"ALLSMALLER\"],\"type\":\"filter-select\"}",
+        "prop": "value"
+      }
+    ],
+    "clientside": false
+  },
+  {
+    "output": "filter-summary.children",
+    "inputs": [
+      {
+        "id": "{\"index\":[\"ALL\"],\"type\":\"filter-select\"}",
+        "prop": "value"
+      }
+    ],
+    "state": [
+      {
+        "id": "{\"index\":[\"ALL\"],\"type\":\"filter-select\"}",
+        "prop": "id"
+      }
+    ],
+    "clientside": false
+  },
+  {
     "output": ".._pages_content.children..._pages_store.data..",
     "inputs": [
       {

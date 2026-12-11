@@ -94,7 +94,12 @@ class TestAutoAttach:
         assert_golden("snapshot_counter_tree.json", out)
 
     def test_pages_works_via_daemon(self, daemon_up):
-        assert json.loads(run_cli("pages", "--app", APP)[1]) == ["/", "/counter", "/data"]
+        assert json.loads(run_cli("pages", "--app", APP)[1]) == [
+            "/",
+            "/counter",
+            "/data",
+            "/filters",
+        ]
 
     def test_without_daemon_notices_and_runs_in_process(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))

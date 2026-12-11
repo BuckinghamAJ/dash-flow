@@ -14,6 +14,7 @@ from itertools import chain
 from dash_flow.errors import DashFlowError
 from dash_flow.load import AppSession
 from dash_flow.models import CallbackSpec, Children, JsonObj, iter_nodes
+from dash_flow.pattern import ComponentIdLike, canonical_id, has_wildcard
 
 
 class CheckStatus(StrEnum):
@@ -96,7 +97,7 @@ def _check_pages(pages: PageLayouts) -> Check:
 def _tree_ids(trees: Iterable[Children]) -> frozenset[str]:
     """Every component id present in the loaded trees."""
     return frozenset(
-        node.id for tree in trees for node in iter_nodes(tree) if isinstance(node.id, str)
+        canonical_id(node.id) for tree in trees for node in iter_nodes(tree) if node.id is not None
     )
 
 
@@ -105,8 +106,11 @@ def _props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
     props_by_id: dict[str, JsonObj] = {}
     for tree in trees:
         for node in iter_nodes(tree):
-            if isinstance(node.id, str) and node.id not in props_by_id:
-                props_by_id[node.id] = node.props
+            if node.id is None:
+                continue
+            cid = canonical_id(node.id)
+            if cid not in props_by_id:
+                props_by_id[cid] = node.props
     return props_by_id
 
 
@@ -116,12 +120,12 @@ def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
         f"{ref.id} (input of {dep.output})"
         for dep in deps
         for ref in chain(dep.inputs, dep.state)
-        if _is_external(ref.id) and ref.id not in ids
+        if _is_external(ref.id) and canonical_id(ref.id) not in ids
     ] + [
         f"{out.id} (output of {dep.output})"
         for dep in deps
         for out in dep.outputs
-        if _is_external(out.id) and out.id not in ids
+        if _is_external(out.id) and canonical_id(out.id) not in ids
     ]
     if missing:
         return Check(
@@ -131,9 +135,11 @@ def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
     return Check(CheckStatus.OK, "every callback input/output id exists on a page")
 
 
-def _is_external(id_: object) -> bool:
-    """Dash's internal `_pages_*` ids live outside any page layout."""
-    return isinstance(id_, str) and not id_.startswith("_pages_")
+def _is_external(id_: ComponentIdLike) -> bool:
+    """Exclude Dash's `_pages_*` internals and runtime-matched wildcard templates."""
+    if has_wildcard(id_):
+        return False
+    return not canonical_id(id_).startswith("_pages_")
 
 
 def _check_duplicates(pages: PageLayouts) -> Check:
@@ -151,20 +157,24 @@ def _duplicate_ids(tree: Children) -> frozenset[str]:
     seen: set[str] = set()
     dupes: set[str] = set()
     for node in iter_nodes(tree):
-        if isinstance(node.id, str):
-            if node.id in seen:
-                dupes.add(node.id)
-            seen.add(node.id)
+        if node.id is None:
+            continue
+        cid = canonical_id(node.id)
+        if cid in seen:
+            dupes.add(cid)
+        seen.add(cid)
     return frozenset(dupes)
 
 
 def _check_input_values(deps: list[CallbackSpec], props: Mapping[str, JsonObj]) -> Check:
     """Inputs should have a knowable starting value in the layout."""
     unclear = sorted(
-        f"{ref.id}.{ref.prop}"
+        f"{canonical_id(ref.id)}.{ref.prop}"
         for dep in deps
         for ref in dep.inputs
-        if _is_external(ref.id) and ref.prop != "n_clicks" and ref.prop not in props.get(ref.id, {})
+        if _is_external(ref.id)
+        and ref.prop != "n_clicks"
+        and ref.prop not in props.get(canonical_id(ref.id), {})
     )
     if unclear:
         return Check(

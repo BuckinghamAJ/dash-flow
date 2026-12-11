@@ -37,3 +37,6 @@ CATALOG: tuple[tuple[str, str, int], ...] = tuple(
     )
     for idx in range(25)
 )
+
+PM_REGIONS: tuple[str, ...] = ("na", "eu", "apac", "latam")
+PM_INITIAL_VALUES: tuple[str, ...] = ("na", "eu", "apac")

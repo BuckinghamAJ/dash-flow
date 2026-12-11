@@ -174,7 +174,7 @@ def test_cli_app_overrides_configured_url(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("DASH_FLOW_URL", "http://127.0.0.1:1")
     code, out = run_cli("pages", "--app", APP)
     assert code == 0
-    assert json.loads(out) == ["/", "/counter", "/data"]
+    assert json.loads(out) == ["/", "/counter", "/data", "/filters"]
 
 
 def test_quiet_flag_and_env_suppress_notice_but_keep_errors(
@@ -212,9 +212,9 @@ def test_health_strict_treats_warnings_as_failures(monkeypatch: pytest.MonkeyPat
 def test_compact_flag_and_env_output_single_line_json(monkeypatch: pytest.MonkeyPatch) -> None:
     code, out = run_cli("--compact", "pages", "--app", APP)
     assert code == 0
-    assert out == '["/","/counter","/data"]\n'
+    assert out == '["/","/counter","/data","/filters"]\n'
 
     monkeypatch.setenv("DASH_FLOW_COMPACT", "1")
     env_code, env_out = run_cli("pages", "--app", APP)
     assert env_code == 0
-    assert env_out == '["/","/counter","/data"]\n'
+    assert env_out == '["/","/counter","/data","/filters"]\n'

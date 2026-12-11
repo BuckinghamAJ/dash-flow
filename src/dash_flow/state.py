@@ -19,6 +19,7 @@ from dash_flow.models import (
     JsonValue,
     parse_tree,
 )
+from dash_flow.pattern import canonical_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +50,7 @@ class SessionState:
         return cast("dict[str, dict[str, JsonValue]]", self._by_id_cache)
 
     def props_for(self, id_: str) -> dict[str, JsonValue]:
-        bucket = self.props_by_id().get(id_)
+        bucket = self.props_by_id().get(canonical_id(id_))
         return dict(bucket) if bucket is not None else {}
 
     def with_setting(self, setting: InputSetting) -> SessionState:
@@ -58,17 +59,17 @@ class SessionState:
     def with_settings(self, settings: Iterable[InputSetting]) -> SessionState:
         merged = dict(self.values)
         for setting in settings:
-            merged[f"{setting.id}.{setting.prop}"] = setting.value
+            merged[f"{canonical_id(setting.id)}.{setting.prop}"] = setting.value
         return SessionState(values=merged)
 
     def with_output(self, id_: str, prop: str, value: JsonValue) -> SessionState:
-        return SessionState(values={**self.values, f"{id_}.{prop}": value})
+        return SessionState(values={**self.values, f"{canonical_id(id_)}.{prop}": value})
 
     def with_updates(self, updates: Iterable[tuple[str, str, JsonValue]]) -> SessionState:
         """Return a new SessionState with multiple `(id, prop, value)` updates applied."""
         merged = dict(self.values)
         for id_, prop, value in updates:
-            merged[f"{id_}.{prop}"] = value
+            merged[f"{canonical_id(id_)}.{prop}"] = value
         return SessionState(values=merged)
 
 
@@ -109,7 +110,7 @@ def _overlay_node(
     by_id: Mapping[str, Mapping[str, JsonValue]],
     seen: frozenset[str],
 ) -> ComponentNode:
-    if not isinstance(node.id, str):
+    if node.id is None:
         child = _overlay_indexed(node.children, by_id, seen)
         if child is node.children:
             return node
@@ -120,10 +121,11 @@ def _overlay_node(
             props=node.props,
             children=child,
         )
-    if node.id in seen:
+    cid = canonical_id(node.id)
+    if cid in seen:
         return node
-    next_seen = seen | {node.id}
-    overrides = by_id.get(node.id)
+    next_seen = seen | {cid}
+    overrides = by_id.get(cid)
     if overrides is None:
         child = _overlay_indexed(node.children, by_id, next_seen)
         if child is node.children:
