@@ -2,7 +2,7 @@
 
 For each callback you get what goes in, what comes out, which values each
 input can take (from its `options`/`values` prop), and flags for anything
-`dash-flow` cannot run (clientside, pattern matching).
+`dash-flow` cannot run (clientside).
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import chain
+from operator import attrgetter
 
 from dash_flow.errors import OptionsNotFoundError
 from dash_flow.layout import component_props, options_for
@@ -28,6 +29,19 @@ class CallbackSummary:
     input_values: JsonObj = field(default_factory=dict)
     notes: tuple[str, ...] = ()
     clientside: bool = False
+
+    @staticmethod
+    def from_spec(dep: CallbackSpec, props_by_id: Mapping[str, JsonObj]) -> CallbackSummary:
+        """Build a summary from a parsed Dash callback spec and component props."""
+        notes = ("clientside: cannot be run by dash-flow",) if dep.clientside else ()
+        return CallbackSummary(
+            output=dep.output,
+            inputs=tuple(dep.inputs),
+            state=tuple(dep.state),
+            input_values=_input_values(chain(dep.inputs, dep.state), props_by_id),
+            notes=notes,
+            clientside=dep.clientside,
+        )
 
     def to_json(self) -> JsonObj:
         out: JsonObj = {
@@ -50,21 +64,9 @@ def _ref_json(ref: PropRef) -> JsonObj:
 def callback_map(session: AppSession) -> list[CallbackSummary]:
     deps = session.dependencies()
     props_by_id = component_props(session)
-    return [_summary(dep, props_by_id) for dep in deps]
-
-
-def _summary(dep: CallbackSpec, props_by_id: Mapping[str, JsonObj]) -> CallbackSummary:
-    values = _input_values(chain(dep.inputs, dep.state), props_by_id)
-    notes = []
-    if dep.clientside:
-        notes.append("clientside: cannot be run by dash-flow")
-    return CallbackSummary(
-        output=dep.output,
-        inputs=tuple(dep.inputs),
-        state=tuple(dep.state),
-        input_values=values,
-        notes=tuple(notes),
-        clientside=dep.clientside,
+    return sorted(
+        (CallbackSummary.from_spec(dep, props_by_id) for dep in deps),
+        key=attrgetter("output"),
     )
 
 

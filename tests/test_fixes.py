@@ -6,13 +6,16 @@ import json
 import logging
 from dataclasses import dataclass, field
 
+import dash
 import pytest
+from dash import Input, Output, html
 
 from dash_flow import cli, daemon
+from dash_flow.callbacks import callback_map
 from dash_flow.errors import TransportError
 from dash_flow.invoke import explore
 from dash_flow.layout import NodeView, snapshot
-from dash_flow.load import AppSession, HttpResult, InProcessTransport, load_app
+from dash_flow.load import AppSession, HttpResult, InProcessTransport, from_app, load_app
 from dash_flow.models import ComponentId, ComponentNode, JsonObj
 
 
@@ -152,3 +155,28 @@ def test_daemon_writes_log_file_instead_of_unread_pipe(tmp_path, monkeypatch) ->
         assert daemon.log_path(app_spec).exists()
     finally:
         assert cli.main(["serve", "--stop", "--app", app_spec]) == 0
+
+
+def test_callback_map_is_deterministically_sorted() -> None:
+    app = dash.Dash("sorted_callbacks")
+    app.layout = html.Div(
+        [
+            html.Button("Z", id="z-btn", n_clicks=0),
+            html.Button("A", id="a-btn", n_clicks=0),
+            html.Div(id="z-out"),
+            html.Div(id="a-out"),
+        ]
+    )
+
+    @app.callback(Output("z-out", "children"), Input("z-btn", "n_clicks"))
+    def on_z(n: int) -> str:
+        return str(n)
+
+    @app.callback(Output("a-out", "children"), Input("a-btn", "n_clicks"))
+    def on_a(n: int) -> str:
+        return str(n)
+
+    assert [summary.output for summary in callback_map(from_app(app))] == [
+        "a-out.children",
+        "z-out.children",
+    ]

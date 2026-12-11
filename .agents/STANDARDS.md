@@ -28,6 +28,7 @@
 ## 4. Interfaces & module boundaries
 - Structural typing via `Protocol` for dependencies (mockable in tests); composition over inheritance.
 - Functions over stateless classes; a class is for state.
+  - **Co-locate dataclass factories as `@staticmethod`s** (e.g. `CallbackSummary.from_spec(...)`) instead of cluttering module scope with private `_build_*` / `_summary` constructor helpers.
 - Keyword-only params for booleans/optionals (`def render(*, theme, header)`); explicit params, no `**kwargs` passthroughs.
 - No hidden I/O in core logic — I/O at the edges; core functions take data in, return data out.
 - **No circular imports and no cross-module private imports** (`from pkg.mod import _helper` is forbidden). If a helper is needed by another module, promote it to a public API or shared module.

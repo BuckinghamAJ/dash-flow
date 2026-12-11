@@ -1,5 +1,50 @@
 [
   {
+    "output": ".._pages_content.children..._pages_store.data..",
+    "inputs": [
+      {
+        "id": "_pages_location",
+        "prop": "pathname"
+      },
+      {
+        "id": "_pages_location",
+        "prop": "search"
+      }
+    ],
+    "state": [],
+    "clientside": false
+  },
+  {
+    "output": "..{\"index\":[\"MATCH\"],\"type\":\"filter-label\"}.children...{\"index\":[\"MATCH\"],\"type\":\"filter-history\"}.children..",
+    "inputs": [
+      {
+        "id": "{\"index\":[\"MATCH\"],\"type\":\"filter-select\"}",
+        "prop": "value"
+      }
+    ],
+    "state": [
+      {
+        "id": "{\"index\":[\"ALLSMALLER\"],\"type\":\"filter-select\"}",
+        "prop": "value"
+      }
+    ],
+    "clientside": false
+  },
+  {
+    "output": "_pages_dummy.children",
+    "inputs": [
+      {
+        "id": "_pages_store",
+        "prop": "data"
+      }
+    ],
+    "state": [],
+    "notes": [
+      "clientside: cannot be run by dash-flow"
+    ],
+    "clientside": true
+  },
+  {
     "output": "counter-output.children",
     "inputs": [
       {
@@ -48,22 +93,6 @@
     "clientside": false
   },
   {
-    "output": "..{\"index\":[\"MATCH\"],\"type\":\"filter-label\"}.children...{\"index\":[\"MATCH\"],\"type\":\"filter-history\"}.children..",
-    "inputs": [
-      {
-        "id": "{\"index\":[\"MATCH\"],\"type\":\"filter-select\"}",
-        "prop": "value"
-      }
-    ],
-    "state": [
-      {
-        "id": "{\"index\":[\"ALLSMALLER\"],\"type\":\"filter-select\"}",
-        "prop": "value"
-      }
-    ],
-    "clientside": false
-  },
-  {
     "output": "filter-summary.children",
     "inputs": [
       {
@@ -78,34 +107,5 @@
       }
     ],
     "clientside": false
-  },
-  {
-    "output": ".._pages_content.children..._pages_store.data..",
-    "inputs": [
-      {
-        "id": "_pages_location",
-        "prop": "pathname"
-      },
-      {
-        "id": "_pages_location",
-        "prop": "search"
-      }
-    ],
-    "state": [],
-    "clientside": false
-  },
-  {
-    "output": "_pages_dummy.children",
-    "inputs": [
-      {
-        "id": "_pages_store",
-        "prop": "data"
-      }
-    ],
-    "state": [],
-    "notes": [
-      "clientside: cannot be run by dash-flow"
-    ],
-    "clientside": true
   }
 ]
