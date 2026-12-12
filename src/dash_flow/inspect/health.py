@@ -1,20 +1,17 @@
-"""Health checks: is the app put together correctly?
-
-Each check reports ok/warn/fail with a plain message. Any fail means the
-CLI exits 1, so an agent can treat `dash-flow health` as a gate.
-"""
+"""Health checks: is the app put together correctly?"""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import chain
 
+from dash_flow.client import AppClient
 from dash_flow.errors import DashFlowError
-from dash_flow.load import AppSession
-from dash_flow.models import CallbackSpec, Children, JsonObj, iter_identified_nodes
-from dash_flow.pattern import ComponentIdLike, canonical_id, has_wildcard
+from dash_flow.layout import Children, extract_props, iter_identified_nodes
+from dash_flow.parse import ComponentIdLike, JsonObj, canonical_id, has_wildcard
+from dash_flow.types import Callback
 
 
 class CheckStatus(StrEnum):
@@ -44,43 +41,44 @@ class PageLayouts:
         return list(self.loaded) + list(self.failed)
 
 
-def run_checks(session: AppSession) -> tuple[Check, ...]:
-    pages = _load_pages(session)
-    deps = session.dependencies()
-    trees = [*pages.loaded.values(), session.raw_layout()]
+def run_checks(client: AppClient) -> tuple[Check, ...]:
+    """Run all structural health checks against `client`."""
+    pages = _load_pages(client)
+    callbacks = client.callbacks()
+    trees = [*pages.loaded.values(), client.shell_layout()]
     ids = _tree_ids(trees)
-    props = _props_from_trees(trees)
+    page_props = extract_props(trees)
     return (
-        _check_layout(session),
+        _check_layout(client),
         _check_pages(pages),
-        _check_references(deps, ids),
+        _check_references(callbacks, ids),
         _check_duplicates(pages),
-        _check_input_values(deps, props),
-        _check_runnable(deps),
+        _check_input_values(callbacks, page_props),
+        _check_runnable(callbacks),
     )
 
 
-def has_failures(checks: tuple[Check, ...] | list[Check], *, strict: bool = False) -> bool:
+def has_failures(checks: Sequence[Check], *, strict: bool = False) -> bool:
+    """Return True if any check failed (or warned when `strict=True`)."""
     failing = {CheckStatus.FAIL, CheckStatus.WARN} if strict else {CheckStatus.FAIL}
     return any(check.status in failing for check in checks)
 
 
-def _load_pages(session: AppSession) -> PageLayouts:
-    """Try to load every registered page, keeping failures as data."""
+def _load_pages(client: AppClient) -> PageLayouts:
     loaded: dict[str, Children] = {}
     failed: dict[str, str] = {}
-    for page in session.pages():
+    for page in client.pages():
         try:
-            loaded[page.path] = session.page_layout(page.path)
+            loaded[page.path] = client.page_layout(page.path)
         except DashFlowError as error:
             failed[page.path] = str(error)
     return PageLayouts(loaded=loaded, failed=failed)
 
 
-def _check_layout(session: AppSession) -> Check:
-    if session.app is None:
+def _check_layout(client: AppClient) -> Check:
+    if client.app is None:
         return Check(CheckStatus.WARN, "cannot check the app module over HTTP")
-    has_layout = session.app.layout is not None
+    has_layout = client.app.layout is not None
     status = CheckStatus.OK if has_layout else CheckStatus.FAIL
     return Check(status, "app imports and has a layout")
 
@@ -95,32 +93,21 @@ def _check_pages(pages: PageLayouts) -> Check:
 
 
 def _tree_ids(trees: Iterable[Children]) -> frozenset[str]:
-    """Every component id present in the loaded trees."""
     return frozenset(cid for tree in trees for cid, _ in iter_identified_nodes(tree))
 
 
-def _props_from_trees(trees: Iterable[Children]) -> dict[str, JsonObj]:
-    """id -> props for every component across the already-loaded trees."""
-    props_by_id: dict[str, JsonObj] = {}
-    for tree in trees:
-        for cid, node in iter_identified_nodes(tree):
-            if cid not in props_by_id:
-                props_by_id[cid] = node.props
-    return props_by_id
-
-
-def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
+def _check_references(callbacks: Sequence[Callback], ids: frozenset[str]) -> Check:
     """Every id a callback reads or writes must exist on some page."""
     missing = [
-        f"{ref.id} (input of {dep.output})"
-        for dep in deps
-        for ref in chain(dep.inputs, dep.state)
-        if _is_external(ref.id) and canonical_id(ref.id) not in ids
+        f"{ref.id} (input of {cb.output})"
+        for cb in callbacks
+        for ref in chain(cb.inputs, cb.state)
+        if _is_concrete_user_id(ref.id) and canonical_id(ref.id) not in ids
     ] + [
-        f"{out.id} (output of {dep.output})"
-        for dep in deps
-        for out in dep.outputs
-        if _is_external(out.id) and canonical_id(out.id) not in ids
+        f"{out.id} (output of {cb.output})"
+        for cb in callbacks
+        for out in cb.outputs
+        if _is_concrete_user_id(out.id) and canonical_id(out.id) not in ids
     ]
     if missing:
         return Check(
@@ -130,8 +117,8 @@ def _check_references(deps: list[CallbackSpec], ids: frozenset[str]) -> Check:
     return Check(CheckStatus.OK, "every callback input/output id exists on a page")
 
 
-def _is_external(id_: ComponentIdLike) -> bool:
-    """Exclude Dash's `_pages_*` internals and runtime-matched wildcard templates."""
+def _is_concrete_user_id(id_: ComponentIdLike) -> bool:
+    """Exclude Dash's `_pages_*` internals and wildcard templates."""
     if has_wildcard(id_):
         return False
     return not canonical_id(id_).startswith("_pages_")
@@ -158,15 +145,15 @@ def _duplicate_ids(tree: Children) -> frozenset[str]:
     return frozenset(dupes)
 
 
-def _check_input_values(deps: list[CallbackSpec], props: Mapping[str, JsonObj]) -> Check:
+def _check_input_values(callbacks: Sequence[Callback], page_props: Mapping[str, JsonObj]) -> Check:
     """Inputs should have a knowable starting value in the layout."""
     unclear = sorted(
         f"{canonical_id(ref.id)}.{ref.prop}"
-        for dep in deps
-        for ref in dep.inputs
-        if _is_external(ref.id)
+        for cb in callbacks
+        for ref in cb.inputs
+        if _is_concrete_user_id(ref.id)
         and ref.prop != "n_clicks"
-        and ref.prop not in props.get(canonical_id(ref.id), {})
+        and ref.prop not in page_props.get(canonical_id(ref.id), {})
     )
     if unclear:
         return Check(
@@ -176,8 +163,8 @@ def _check_input_values(deps: list[CallbackSpec], props: Mapping[str, JsonObj]) 
     return Check(CheckStatus.OK, "every input has a knowable starting value")
 
 
-def _check_runnable(deps: list[CallbackSpec]) -> Check:
-    clientside = [dep.output for dep in deps if dep.clientside]
+def _check_runnable(callbacks: Sequence[Callback]) -> Check:
+    clientside = [cb.output for cb in callbacks if cb.clientside]
     if clientside:
         return Check(
             CheckStatus.WARN,

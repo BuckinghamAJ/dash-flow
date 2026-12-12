@@ -1,4 +1,4 @@
-"""Tests for core Dash state-simulation engine upgrades."""
+"""Tests for core Dash state-simulation engine."""
 
 from __future__ import annotations
 
@@ -12,11 +12,10 @@ from dash.exceptions import PreventUpdate
 from test_cli import run_cli
 
 from dash_flow import cli
+from dash_flow.client import extract_app_props, from_app, load_app
+from dash_flow.engine import apply_change, invoke, run_initial
 from dash_flow.errors import CallbackCycleError
-from dash_flow.invoke import apply_set, invoke, run_initial_callbacks
-from dash_flow.layout import NodeView, component_props, snapshot
-from dash_flow.load import from_app, load_app
-from dash_flow.state import SessionState, StatefulAppSession
+from dash_flow.layout import NodeView, SessionState, snapshot
 
 
 def test_cascading_callbacks_and_triggered_id() -> None:
@@ -37,7 +36,7 @@ def test_cascading_callbacks_and_triggered_id() -> None:
     def b_to_c(val: str) -> str:
         return f"c:{val}|trig={ctx.triggered_id}"
 
-    result = apply_set(from_app(app), "step-a.value=y")
+    result = apply_change(from_app(app), "step-a.value=y")
     by_target = {f"{c.id}.{c.prop}": c for c in result.outputs}
     assert by_target["step-b.data"].after == "b:y"
     assert by_target["step-c.children"].after == "c:b:y|trig=step-b"
@@ -69,7 +68,7 @@ def test_cascading_cycle_raises_callback_cycle_error() -> None:
         return n + 1
 
     with pytest.raises(CallbackCycleError, match="exceeded"):
-        apply_set(from_app(app), "node-a.data=1")
+        apply_change(from_app(app), "node-a.data=1")
 
 
 def test_prevent_update_204_stops_cascade_and_preserves_state() -> None:
@@ -92,11 +91,11 @@ def test_prevent_update_204_stops_cascade_and_preserves_state() -> None:
     def second(val: str) -> str:
         return f"end:{val}"
 
-    sess = from_app(app)
-    direct = invoke(sess, "mid.data", ())
+    client = from_app(app)
+    direct = invoke(client, "mid.data", ())
     assert not direct.prevented
 
-    blocked = apply_set(sess, "inp.value=block")
+    blocked = apply_change(client, "inp.value=block")
     assert blocked.outputs == ()
 
 
@@ -131,18 +130,18 @@ def test_no_update_omits_prop_while_explicit_none_updates() -> None:
     def on_out2(val: object) -> str:
         return f"down:{val!r}"
 
-    sess = from_app(app)
+    client = from_app(app)
 
-    partial = apply_set(sess, "mode.value=partial")
+    partial = apply_change(client, "mode.value=partial")
     assert [(c.id, c.after) for c in partial.outputs] == [("out-1", "updated-1")]
 
-    cleared = apply_set(sess, "mode.value=clear")
+    cleared = apply_change(client, "mode.value=clear")
     assert [(c.id, c.after) for c in cleared.outputs] == [
         ("out-2", None),
         ("downstream", "down:None"),
     ]
 
-    all_skipped = apply_set(sess, "mode.value=noop")
+    all_skipped = apply_change(client, "mode.value=noop")
     assert all_skipped.outputs == ()
 
 
@@ -180,20 +179,20 @@ def test_dynamic_children_overlay_and_subsequent_interaction() -> None:
         return f"inner:{n}"
 
     base = from_app(app)
-    res1 = apply_set(base, "open-btn.n_clicks=1")
+    res1 = apply_change(base, "open-btn.n_clicks=1")
     state = SessionState().with_output("open-btn", "n_clicks", 1)
     for c in res1.outputs:
         state = state.with_output(c.id, c.prop, c.after)
 
-    stateful = StatefulAppSession(client=base.client, app=base.app, state=state)
-    snap = snapshot(stateful.page_layout("/"), stateful.dependencies())
+    stateful = base.with_state(state)
+    snap = snapshot(stateful.page_layout("/"), stateful.callbacks())
     assert isinstance(snap, NodeView)
-    props = component_props(stateful, path="/")
+    props = extract_app_props(stateful, path="/")
     assert "modal-box" in props
     assert "dyn-btn" in props
     assert props["dyn-out"]["children"] == "inner:0"
 
-    res2 = apply_set(stateful, "dyn-btn.n_clicks=1", path="/")
+    res2 = apply_change(stateful, "dyn-btn.n_clicks=1", path="/")
     assert [(c.id, c.after) for c in res2.outputs] == [("dyn-out", "inner:1")]
 
 
@@ -228,16 +227,15 @@ def test_allow_duplicate_and_exact_find_callback() -> None:
     def cb_extra(n: int) -> str:
         return f"extra:{n}"
 
-    sess = from_app(app)
-    exact = sess.find_callback("out.children")
+    client = from_app(app)
+    exact = client.find_callback("out.children")
     assert exact.output == "out.children"
 
-    res_b = apply_set(sess, "btn-b.n_clicks=2")
+    res_b = apply_change(client, "btn-b.n_clicks=2")
     assert [(c.id, c.prop, c.after) for c in res_b.outputs] == [("out", "children", "b:2")]
 
 
 def test_single_page_all_page_paths_isolated_from_page_registry() -> None:
-    # Populate global dash.page_registry via the multi-page example app first.
     _ = load_app("examples.app:app")
     assert dash.page_registry
 
@@ -250,10 +248,10 @@ def test_single_page_all_page_paths_isolated_from_page_registry() -> None:
     def on_s(n: int) -> str:
         return f"s:{n}"
 
-    sess = from_app(single)
-    assert sess.pages() == []
-    assert sess.all_page_paths() == ["/"]
-    props = component_props(sess)
+    client = from_app(single)
+    assert client.pages() == ()
+    assert client.all_page_paths() == ("/",)
+    props = extract_app_props(client)
     assert "s-btn" in props
     assert props["s-out"]["children"] == "hi"
 
@@ -281,8 +279,8 @@ def test_initial_callbacks_respect_prevent_initial_call() -> None:
     def on_lazy(val: str) -> str:
         return f"lazy:{val}"
 
-    changes, blocked = run_initial_callbacks(from_app(app), path="/")
-    assert blocked == ()
+    changes, skipped = run_initial(from_app(app), path="/")
+    assert skipped == ()
     by_id = {c.id: c.after for c in changes}
     assert by_id == {"eager": "eager:hello", "cascaded": "cascaded:eager:hello"}
 
@@ -306,7 +304,7 @@ def test_initial_callbacks_can_read_state_children() -> None:
     def copy(_n: int, text: str) -> str:
         return f"copied:{text}"
 
-    res = apply_set(from_app(app), "copy-btn.n_clicks=1")
+    res = apply_change(from_app(app), "copy-btn.n_clicks=1")
     assert [(c.id, c.after) for c in res.outputs] == [("copy-dst", "copied:seed-text")]
 
 
@@ -339,18 +337,18 @@ def test_daemon_inherits_cascading_and_dynamic_children(
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     app_file = tmp_path / "app.py"
     app_file.write_text(CASCADE_DAEMON_APP)
-    spec = str(app_file)
-    assert cli.main(["serve", "--app", spec]) == 0
+    target = str(app_file)
+    assert cli.main(["serve", "--app", target]) == 0
     try:
-        code, set_out = run_cli("set", "mount-btn.n_clicks=1", "--app", spec)
+        code, set_out = run_cli("set", "mount-btn.n_clicks=1", "--app", target)
         assert code == 0
         payload = json.loads(set_out)
         outputs = {item["id"]: item["after"] for item in payload["outputs"]}
         assert outputs["mirror"] == "mirrored"
 
-        code, snap_out = run_cli("snapshot", "--path", "/", "--app", spec)
+        code, snap_out = run_cli("snapshot", "--path", "/", "--app", target)
         assert code == 0
         assert "mounted-label" in snap_out
         assert "mounted:1" in snap_out
     finally:
-        assert cli.main(["serve", "--stop", "--app", spec]) == 0
+        assert cli.main(["serve", "--stop", "--app", target]) == 0

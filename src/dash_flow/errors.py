@@ -28,7 +28,7 @@ class CallbackNotFoundError(DashFlowError):
 
 
 class CallbackNotRunnableError(DashFlowError):
-    """Callback cannot be executed by dash-flow (e.g. clientside or pattern matching)."""
+    """Callback cannot be executed by dash-flow (e.g. clientside)."""
 
 
 class OptionsNotFoundError(DashFlowError):

@@ -5,17 +5,34 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 
-from dash_flow import __version__, commands, daemon, load
-from dash_flow.arguments import Arguments
+from dash_flow import __version__, client, commands, daemon
+from dash_flow.commands import Command, Request, SessionAction
 from dash_flow.config import Config
-from dash_flow.daemon.protocol import Command, DaemonConnection, Request
-from dash_flow.daemon.serve import ServeAction
-from dash_flow.errors import DaemonError
-from dash_flow.models import JsonObj, JsonValue
+from dash_flow.daemon import DaemonRequest, HttpDaemonConnection, ServeAction
+from dash_flow.errors import DaemonError, ParseError
+from dash_flow.parse import JsonObj, JsonValue
+
+_SERVE_COMMAND = "serve"
+
+
+@dataclass(frozen=True, slots=True)
+class _CliInvocation:
+    """Resolved CLI options merged with `Config`."""
+
+    app_target: str
+    url: str | None
+    quiet: bool
+    compact: bool
+    max_cascade_steps: int
+    request: Request | None
+    serve_action: ServeAction = ServeAction.START
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point for `dash-flow` / `dflow`."""
     args = _parse(argv)
     return _dispatch(args)
 
@@ -57,10 +74,7 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         help="output compact single-line JSON",
     )
     _add_subparsers(parser)
-
-    args = parser.parse_args(argv)
-    args.command = Command(args.command)
-    return args
+    return parser.parse_args(argv)
 
 
 def _add_subparsers(parser: argparse.ArgumentParser) -> None:
@@ -100,12 +114,6 @@ def _add_snapshot_parser(sub: argparse._SubParsersAction, common: argparse.Argum
     )
     snap.add_argument("--path", default="/", help="page path (default: /)")
     snap.add_argument(
-        "--format",
-        choices=["tree", "flat"],
-        default="tree",
-        help="tree: nested like the page; flat: one entry per component",
-    )
-    snap.add_argument(
         "--frontend",
         action="store_true",
         help="keep style/class props for frontend work",
@@ -119,7 +127,7 @@ def _add_invoke_parser(sub: argparse._SubParsersAction, common: argparse.Argumen
     inv.add_argument("--output", required=True, help="callback output id (or part of it)")
     inv.add_argument(
         "--set",
-        dest="set_specs",
+        dest="prop_assignments",
         action="append",
         default=[],
         metavar="ID.PROP=VALUE",
@@ -133,14 +141,14 @@ def _add_set_explore_parsers(
     st = sub.add_parser(
         Command.SET, help="change one input and show what changed", parents=[common]
     )
-    st.add_argument("spec", metavar="ID.PROP=VALUE", help="e.g. data-dropdown.value=margin")
+    st.add_argument("prop_arg", metavar="ID.PROP=VALUE", help="e.g. data-dropdown.value=margin")
 
     ex = sub.add_parser(
         Command.EXPLORE,
         help="try every option of one input and collect the outputs",
         parents=[common],
     )
-    ex.add_argument("spec", metavar="ID.PROP", help="e.g. data-dropdown.value")
+    ex.add_argument("prop_arg", metavar="ID.PROP", help="e.g. data-dropdown.value")
 
 
 def _add_session_parser(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
@@ -160,7 +168,7 @@ def _add_session_parser(sub: argparse._SubParsersAction, common: argparse.Argume
 
 def _add_serve_parser(sub: argparse._SubParsersAction, common: argparse.ArgumentParser) -> None:
     sv = sub.add_parser(
-        Command.SERVE,
+        _SERVE_COMMAND,
         help="keep the app warm in a daemon other commands auto-attach to",
         parents=[common],
     )
@@ -174,24 +182,93 @@ def _add_serve_parser(sub: argparse._SubParsersAction, common: argparse.Argument
     sv.set_defaults(serve_action=ServeAction.START)
 
 
+def _resolve_target(
+    raw_command: str, args: argparse.Namespace, config: Config
+) -> tuple[str, str | None]:
+    default_app = str(Path("app.py").resolve())
+    cli_app: str | None = getattr(args, "app", None)
+    cli_url: str | None = getattr(args, "url", None)
+    if raw_command == _SERVE_COMMAND:
+        if cli_url:
+            raise ParseError("--url cannot be used with serve")
+        return cli_app or config.app or default_app, None
+    if cli_app and cli_url:
+        raise ParseError("pass either --app or --url, not both")
+    if cli_url:
+        return config.app or default_app, cli_url
+    if cli_app:
+        return cli_app, None
+    if config.url:
+        return config.app or default_app, config.url
+    return config.app or default_app, None
+
+
+def _request_from_args(command: Command, args: argparse.Namespace) -> Request:
+    match command:
+        case Command.SNAPSHOT:
+            return Request(command=Command.SNAPSHOT, path=args.path, frontend=args.frontend)
+        case Command.INVOKE:
+            return Request(
+                command=Command.INVOKE,
+                output=args.output,
+                prop_assignments=tuple(args.prop_assignments),
+            )
+        case Command.SET | Command.EXPLORE:
+            return Request(command=command, prop_arg=args.prop_arg)
+        case Command.HEALTH:
+            return Request(command=Command.HEALTH, strict=bool(args.strict))
+        case Command.SESSION:
+            return Request(
+                command=Command.SESSION,
+                session=SessionAction(getattr(args, "session_action", "show")),
+            )
+        case _:
+            return Request(command=command)
+
+
+def _build_invocation(args: argparse.Namespace, config: Config) -> _CliInvocation:
+    raw_command = str(args.command)
+    app_target, url = _resolve_target(raw_command, args, config)
+    quiet = bool(getattr(args, "quiet", False))
+    compact = bool(getattr(args, "compact", False))
+    if raw_command == _SERVE_COMMAND:
+        return _CliInvocation(
+            app_target=app_target,
+            url=None,
+            quiet=quiet,
+            compact=compact,
+            max_cascade_steps=config.max_cascade_steps,
+            request=None,
+            serve_action=getattr(args, "serve_action", ServeAction.START),
+        )
+    return _CliInvocation(
+        app_target=app_target,
+        url=url,
+        quiet=quiet,
+        compact=compact,
+        max_cascade_steps=config.max_cascade_steps,
+        request=_request_from_args(Command(raw_command), args),
+    )
+
+
 def _dispatch(args: argparse.Namespace) -> int:
     try:
-        arguments = Arguments.from_cli(args, Config.load())
-        if arguments.command is Command.SERVE:
-            return _run_serve(arguments)
-        outcome = _run_args(arguments)
+        invocation = _build_invocation(args, Config.load())
+        if invocation.request is None:
+            return _run_serve(invocation)
+        outcome = _run_invocation(invocation, invocation.request)
     except Exception as error:  # noqa: BLE001 - CLI boundary, report and exit
         print(f"error: {error}", file=sys.stderr)
         return 1
 
     if isinstance(outcome, int):
         return outcome
-    _print(outcome.payload, compact=arguments.compact)
+    _print(outcome.payload, compact=invocation.compact)
     return outcome.exit_code
 
 
-def _run_serve(arguments: Arguments) -> int:
-    result = daemon.serve(arguments.app, action=arguments.serve_action)
+def _run_serve(invocation: _CliInvocation) -> int:
+    result = daemon.serve(invocation.app_target, action=invocation.serve_action)
     if result.stdout is not None:
         print(result.stdout)
     if result.stderr is not None:
@@ -204,35 +281,41 @@ def _notice(message: str, *, quiet: bool) -> None:
         print(message, file=sys.stderr)
 
 
-def _run_args(arguments: Arguments) -> commands.CommandOutcome | int:
-    """Auto-attach to the app's daemon; otherwise run in-process as before."""
-    if arguments.url:
-        return commands.execute(load.attach(arguments.url), arguments.request)
-    conn = daemon.try_connect(arguments.app)
+def _run_invocation(invocation: _CliInvocation, request: Request) -> commands.CommandOutcome | int:
+    """Auto-attach to the app's daemon; otherwise run in-process."""
+    if invocation.url:
+        return commands.execute(
+            client.connect_url(invocation.url, max_cascade_steps=invocation.max_cascade_steps),
+            request,
+        )
+    conn = daemon.try_connect(invocation.app_target)
     if conn is not None:
-        return _run_via_daemon(conn, arguments.request, arguments.app, quiet=arguments.quiet)
-    if arguments.command is Command.SESSION:
+        return _run_via_daemon(conn, request, quiet=invocation.quiet)
+    if request.command is Command.SESSION:
         raise DaemonError("session needs a running daemon; start one with `dash-flow serve`")
     _notice(
-        f"dash-flow: no daemon for {arguments.app}; running in-process "
+        f"dash-flow: no daemon for {invocation.app_target}; running in-process "
         "(dash-flow serve to start one)",
-        quiet=arguments.quiet,
+        quiet=invocation.quiet,
     )
-    return commands.execute(load.session(arguments.app), arguments.request)
+    return commands.execute(
+        client.open_client(invocation.app_target, max_cascade_steps=invocation.max_cascade_steps),
+        request,
+    )
 
 
 def _run_via_daemon(
-    conn: DaemonConnection,
+    conn: HttpDaemonConnection,
     request: Request,
-    app_arg: str | None,
     *,
     quiet: bool = False,
 ) -> commands.CommandOutcome | int:
     try:
-        response = conn.call(request)
-    except ConnectionError:
-        _notice("dash-flow: daemon lost; running in-process for this call", quiet=quiet)
-        return commands.execute(load.session(app_arg), request)
+        response = conn.call(DaemonRequest.from_request(request))
+    except ConnectionError as error:
+        raise DaemonError(
+            "lost connection to dash-flow daemon; restart with `dash-flow serve`"
+        ) from error
     if response.error is not None:
         print(f"error: {response.error}", file=sys.stderr)
         return response.exit_code or 1

@@ -22,8 +22,8 @@ import psutil
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
-from dash_flow.layout import fill_defaults, snapshot
-from dash_flow.load import from_app
+from dash_flow.client import from_app
+from dash_flow.layout import children_to_json, fill_n_clicks, snapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
@@ -253,33 +253,25 @@ def measure_payloads() -> list[PayloadMetric]:
     from benchmarks.app.app import app
 
     print("[bench] Measuring AI agent payload sizes & inspection latency...", flush=True)
-    app_sess = from_app(app)
+    app_client = from_app(app)
     metrics: list[PayloadMetric] = []
 
     # Warm up Dash endpoints once
-    app_sess.dependencies()
-    app_sess.page_layout("/")
+    app_client.callbacks()
+    app_client.page_layout("/")
 
     for path in PAGES:
         t0 = time.perf_counter()
-        deps = app_sess.dependencies()
-        tree = fill_defaults(app_sess.page_layout(path), deps)
-        tree_view = snapshot(tree, deps, "tree")
-        tree_json = _compact_json(tree_view.to_json())  # type: ignore[union-attr]
+        callbacks = app_client.callbacks()
+        tree = fill_n_clicks(app_client.page_layout(path), callbacks)
+        tree_view = snapshot(tree, callbacks)
+        tree_json = _compact_json(tree_view.to_json())
         tree_ms = (time.perf_counter() - t0) * 1000.0
         metrics.append(_payload_entry(path, "dflow_snapshot_tree", tree_json, tree_ms))
 
-        t1 = time.perf_counter()
-        deps = app_sess.dependencies()
-        tree = fill_defaults(app_sess.page_layout(path), deps)
-        flat_view = snapshot(tree, deps, "flat")
-        flat_json = _compact_json([row.to_json() for row in flat_view])  # type: ignore[union-attr]
-        flat_ms = (time.perf_counter() - t1) * 1000.0
-        metrics.append(_payload_entry(path, "dflow_snapshot_flat", flat_json, flat_ms))
-
         t2 = time.perf_counter()
-        raw_shell = app_sess.client.get(f"/_dash-layout?path={path}").get_json()
-        raw_page = app_sess.page_layout(path).model_dump()
+        raw_shell = app_client.transport.get(f"/_dash-layout?path={path}").get_json()
+        raw_page = children_to_json(app_client.page_layout(path))
         raw_json = _compact_json({"shell": raw_shell, "page": raw_page})
         raw_ms = (time.perf_counter() - t2) * 1000.0
         metrics.append(_payload_entry(path, "raw_dash_json", raw_json, raw_ms))

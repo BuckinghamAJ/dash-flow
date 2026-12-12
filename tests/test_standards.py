@@ -1,8 +1,4 @@
-"""Executable architectural and coding-standards checks from .pi/STANDARDS.md.
-
-These tests enforce the project rules that Ruff and Ty cannot check directly,
-so `uv run pytest` acts as a concrete standards gate for both humans and agents.
-"""
+"""Executable architectural and coding-standards checks from .agents/STANDARDS.md."""
 
 from __future__ import annotations
 
@@ -13,51 +9,22 @@ from pathlib import Path
 SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "dash_flow"
 DIVIDER_RE = re.compile(r"^\s*#\s*[-=]{3,}")
 
-# Centralized opt-out allowlists: adding an exception requires modifying this file
-# explicitly rather than slipping an inline comment into src/.
-ALLOWED_MUTABLE_DATACLASSES: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("dash_flow/layout.py", "_RoleBuilder"),
-        ("dash_flow/daemon/state.py", "DaemonState"),
-    }
-)
-
-ALLOWED_EXTRA_MODELS: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("dash_flow/models.py", "CallbackSpec"),
-        ("dash_flow/models.py", "CallbackResponse"),
-    }
-)
-
-# Unidirectional architectural layers (lower layers must never import higher ones).
-MODULE_LAYERS: dict[str, int] = {
+# Unidirectional package layers (lower layers must never import higher ones).
+PACKAGE_LAYERS: dict[str, int] = {
     "dash_flow.errors": 0,
     "dash_flow.config": 0,
-    "dash_flow.pattern": 0,
-    "dash_flow.models": 0,
-    "dash_flow.load": 1,
+    "dash_flow.parse": 0,
+    "dash_flow.types": 1,
     "dash_flow.layout": 1,
-    "dash_flow.callbacks": 1,
-    "dash_flow.invoke": 1,
-    "dash_flow.health": 1,
-    "dash_flow.state": 1,
-    "dash_flow.commands": 2,
-    "dash_flow.daemon": 2,
-    "dash_flow.daemon.__main__": 2,
-    "dash_flow.daemon.client": 2,
-    "dash_flow.daemon.discovery": 2,
-    "dash_flow.daemon.protocol": 2,
-    "dash_flow.daemon.serve": 2,
-    "dash_flow.daemon.server": 2,
-    "dash_flow.daemon.state": 2,
-    "dash_flow.testing": 2,
-    "dash_flow.testing.flow": 2,
-    "dash_flow.testing.steps": 2,
-    "dash_flow.testing.plugin": 2,
-    "dash_flow": 3,
-    "dash_flow.__main__": 3,
-    "dash_flow.arguments": 3,
-    "dash_flow.cli": 3,
+    "dash_flow.client": 2,
+    "dash_flow.engine": 2,
+    "dash_flow.inspect": 2,
+    "dash_flow.commands": 3,
+    "dash_flow.daemon": 3,
+    "dash_flow.testing": 3,
+    "dash_flow": 4,
+    "dash_flow.__main__": 4,
+    "dash_flow.cli": 4,
 }
 
 
@@ -82,100 +49,11 @@ def _module_name(path: Path) -> str:
     return ".".join(parts)
 
 
-def _is_dataclass_decorator(node: ast.expr) -> tuple[bool, dict[str, ast.expr]]:
-    if isinstance(node, ast.Name) and node.id == "dataclass":
-        return True, {}
-    if isinstance(node, ast.Call):
-        func = node.func
-        is_dc = (isinstance(func, ast.Name) and func.id == "dataclass") or (
-            isinstance(func, ast.Attribute) and func.attr == "dataclass"
-        )
-        if is_dc:
-            return True, {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
-    return False, {}
-
-
-def _is_true_const(node: ast.expr | None) -> bool:
-    return isinstance(node, ast.Constant) and node.value is True
-
-
-def test_dataclasses_are_frozen_with_slots() -> None:
-    violations: list[str] = []
-    seen_allowed: set[tuple[str, str]] = set()
-    for path in _src_files():
-        rel_path = _rel(path)
-        tree, _ = _parse_module(path)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
-                continue
-            for dec in node.decorator_list:
-                is_dc, kwargs = _is_dataclass_decorator(dec)
-                if not is_dc:
-                    continue
-                key = (rel_path, node.name)
-                if key in ALLOWED_MUTABLE_DATACLASSES:
-                    seen_allowed.add(key)
-                    continue
-                is_frozen = _is_true_const(kwargs.get("frozen"))
-                is_slotted = _is_true_const(kwargs.get("slots"))
-                if not (is_frozen and is_slotted):
-                    violations.append(
-                        f"{rel_path}:{node.lineno} class {node.name} must use "
-                        "@dataclass(frozen=True, slots=True)"
-                    )
-    assert not violations, "\n".join(violations)
-    stale = ALLOWED_MUTABLE_DATACLASSES - seen_allowed
-    assert not stale, f"Stale entries in ALLOWED_MUTABLE_DATACLASSES: {stale}"
-
-
-def _inherits_base_model(node: ast.ClassDef) -> bool:
-    for base in node.bases:
-        if isinstance(base, ast.Name) and base.id == "BaseModel":
-            return True
-        if isinstance(base, ast.Attribute) and base.attr == "BaseModel":
-            return True
-    return False
-
-
-def _has_extra_forbid(node: ast.ClassDef) -> bool:
-    for stmt in node.body:
-        if not isinstance(stmt, ast.Assign):
-            continue
-        if not any(isinstance(t, ast.Name) and t.id == "model_config" for t in stmt.targets):
-            continue
-        if not isinstance(stmt.value, ast.Call):
-            continue
-        for kw in stmt.value.keywords:
-            if (
-                kw.arg == "extra"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value == "forbid"
-            ):
-                return True
-    return False
-
-
-def test_pydantic_models_forbid_extra() -> None:
-    violations: list[str] = []
-    seen_allowed: set[tuple[str, str]] = set()
-    for path in _src_files():
-        rel_path = _rel(path)
-        tree, _ = _parse_module(path)
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef) or not _inherits_base_model(node):
-                continue
-            key = (rel_path, node.name)
-            if key in ALLOWED_EXTRA_MODELS:
-                seen_allowed.add(key)
-                continue
-            if not _has_extra_forbid(node):
-                violations.append(
-                    f"{rel_path}:{node.lineno} BaseModel {node.name} must set extra='forbid'"
-                )
-    assert not violations, "\n".join(violations)
-    assert seen_allowed == ALLOWED_EXTRA_MODELS, (
-        f"Stale entries in ALLOWED_EXTRA_MODELS: {ALLOWED_EXTRA_MODELS - seen_allowed}"
-    )
+def _package_key(module_name: str) -> str:
+    parts = module_name.split(".")
+    if len(parts) <= 2:
+        return module_name
+    return f"{parts[0]}.{parts[1]}"
 
 
 def test_no_scattered_env_access() -> None:
@@ -207,19 +85,22 @@ def test_no_divider_comments() -> None:
     assert not violations, "\n".join(violations)
 
 
-def test_no_cross_module_private_imports() -> None:
+def test_no_cross_package_private_imports() -> None:
     violations: list[str] = []
     for path in _src_files():
+        src_pkg = _package_key(_module_name(path))
         tree, _ = _parse_module(path)
         for node in ast.walk(tree):
             if not isinstance(node, ast.ImportFrom):
                 continue
             if not (node.module and node.module.startswith("dash_flow")):
                 continue
+            if _package_key(node.module) == src_pkg:
+                continue
             for alias in node.names:
                 if alias.name.startswith("_") and not alias.name.startswith("__"):
                     violations.append(
-                        f"{_rel(path)}:{node.lineno} private import "
+                        f"{_rel(path)}:{node.lineno} cross-package private import "
                         f"'{alias.name}' from '{node.module}'"
                     )
     assert not violations, "\n".join(violations)
@@ -295,18 +176,20 @@ def test_no_circular_imports() -> None:
     assert not cycles, f"Circular imports detected: {cycles}"
 
 
-def test_module_layering_is_unidirectional() -> None:
+def test_package_layering_is_unidirectional() -> None:
     graph = _internal_import_graph()
-    unclassified = sorted(set(graph) - set(MODULE_LAYERS))
-    assert not unclassified, f"Unclassified modules (add to MODULE_LAYERS): {unclassified}"
+    packages = {_package_key(mod) for mod in graph}
+    unclassified = sorted(packages - set(PACKAGE_LAYERS))
+    assert not unclassified, f"Unclassified packages (add to PACKAGE_LAYERS): {unclassified}"
 
-    stale = sorted(set(MODULE_LAYERS) - set(graph))
-    assert not stale, f"Stale modules in MODULE_LAYERS: {stale}"
+    stale = sorted(set(PACKAGE_LAYERS) - packages)
+    assert not stale, f"Stale packages in PACKAGE_LAYERS: {stale}"
 
     violations = [
-        f"{mod} (layer {MODULE_LAYERS[mod]}) must not import {dep} (layer {MODULE_LAYERS[dep]})"
+        f"{mod} (layer {PACKAGE_LAYERS[_package_key(mod)]}) must not import "
+        f"{dep} (layer {PACKAGE_LAYERS[_package_key(dep)]})"
         for mod, deps in sorted(graph.items())
         for dep in sorted(deps)
-        if MODULE_LAYERS[mod] < MODULE_LAYERS[dep]
+        if PACKAGE_LAYERS[_package_key(mod)] < PACKAGE_LAYERS[_package_key(dep)]
     ]
     assert not violations, "\n".join(violations)

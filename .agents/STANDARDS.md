@@ -2,37 +2,33 @@
 
 ## 1. Immutability by default
 - Domain objects are `@dataclass(frozen=True, slots=True)`; small fixed tuples may be `NamedTuple`.
-  - Deliberately mutable stateful classes (e.g. a daemon's runtime state or an internal builder) must be explicitly allowlisted in `ALLOWED_MUTABLE_DATACLASSES` in `tests/test_standards.py`.
 - **No in-place mutation.** Manipulation produces a new object: `dataclasses.replace(obj, field=x)` or Pydantic `model_copy(update={...})`.
   - If you need a more complex mutation, make a function that returns a new instance.
 - Mutable defaults forbidden — use `field(default_factory=...)` or immutable tuples.
-- Module-level mutable state forbidden; internal mutation (caching/normalization) only via explicit `object.__setattr__` and documented.
+- Module-level mutable state forbidden; avoid internal caches unless measured and necessary.
 
 ## 2. Validate at the boundary
-- Every ingress (HTTP, CLI, env vars, queues, third-party API responses) is a validation boundary: parse once with **Pydantic v2** into a typed model, then trust the data inward. **Don't re-validate inside functions** ("parse, don't validate").
-- Inbound models: `extra="forbid"`, strict/constrained types (`StrictInt`, `Field(ge=0)`, enums not magic strings).
-  - Third-party wire models that intentionally ignore unmodeled upstream fields must be explicitly allowlisted in `ALLOWED_EXTRA_MODELS` in `tests/test_standards.py`.
-- Env/CLI config lives in one `config.py` (frozen Pydantic model or `pydantic-settings`) — no scattered `os.environ` / `os.getenv` in `src/`.
-- Raw dicts never cross layer boundaries; third-party responses are wrapped by a parser that returns a model or raises a domain error.
+- External ingress boundaries (HTTP, CLI, env vars, third-party APIs) are parsed once with **Pydantic v2** (`extra="forbid"`, except third-party wire models that intentionally ignore unmodeled upstream fields).
+- Internal domain models constructed from already-validated data use `@dataclass(frozen=True, slots=True)`.
+- Env/file config lives in one `config.py` — no scattered `os.environ` / `os.getenv` in `src/`.
 - Validation failures become structured domain errors — never swallowed.
 
 ## 3. Hard primitives & typed errors
 - Full type hints everywhere; checked by **ty** and Ruff `ANN`.
-- IDs are `NewType`s (`ComponentId = NewType("ComponentId", str)`); choice sets are `StrEnum`/`Enum`/`Literal` — no magic strings.
-- Ranges via `Annotated[int, Gt(0)]` or constrained types; units via named types.
-- `None` is part of the signature (`-> Order | None`); never return `None` to mean "error" — raise typed domain exceptions.
-- Define a package exception hierarchy (`errors.py`, e.g. `DijError` base class). Never raise bare `RuntimeError` or `Exception` in `src/`, and never catch broad exceptions for control flow.
-- tz-aware datetimes only (`datetime.now(UTC)`); `Decimal` for money, never `float`.
+- Choice sets are `StrEnum`/`Enum`/`Literal` — no magic strings.
+- Ranges via `Annotated[int, Field(ge=1)]` or constrained types.
+- `None` is part of the signature (`-> T | None`); never return `None` to mean "error" — raise typed domain exceptions.
+- Define a package base exception in `errors.py`. Never raise bare `RuntimeError` or `Exception` in `src/`, and never catch broad exceptions for control flow.
+- tz-aware datetimes only (`datetime.now(UTC)`).
 - Utilize generators whenever possible instead of materializing unnecessary intermediate lists.
 
 ## 4. Interfaces & module boundaries
-- Structural typing via `Protocol` for dependencies (mockable in tests); composition over inheritance.
 - Functions over stateless classes; a class is for state.
-  - **Co-locate dataclass factories as `@staticmethod`s** (e.g. `CallbackSummary.from_spec(...)`) instead of cluttering module scope with private `_build_*` / `_summary` constructor helpers.
+- Co-locate dataclass factories as `@staticmethod`s or `@classmethod`s when constructing from wire payloads.
 - Keyword-only params for booleans/optionals (`def render(*, theme, header)`); explicit params, no `**kwargs` passthroughs.
 - No hidden I/O in core logic — I/O at the edges; core functions take data in, return data out.
-- **No circular imports and no cross-module private imports** (`from pkg.mod import _helper` is forbidden). If a helper is needed by another module, promote it to a public API or shared module.
-- **CLI vs. library separation**: `cli.py` is a thin presentation and arg-parsing shell. Library modules return structured data and never call `print()`. Core and daemon modules never import `cli.py`.
+- **No circular imports and no cross-package private imports** (`from pkg.other_subpkg import _helper` is forbidden; private `_helper` imports within the same subpackage are allowed).
+- **CLI vs. library separation**: `cli.py` is a thin presentation and arg-parsing shell. Library modules return structured data and never call `print()`. Core library modules never import `cli.py`.
 
 ## 5. Smell rules
 - Functions are one cohesive **unit of work** at a single level of abstraction (~75 lines is a smell check, not a hard limit). Split when a function mixes distinct responsibilities, regardless of length; ≤ 5 params (bundle in a frozen dataclass).
@@ -47,4 +43,4 @@
 ## 6. Testing
 - Write code with as many pure functions as possible — clear input and output to test against.
 - IMPORTANT: Keep mocking responses to a minimum. Integration tests are better 9 times out of 10.
-- If implementing integration tests with external services, utilize test containers for easy cleanup.
+- Prefer high-level structural/behavioral assertions over brittle golden text dumps or white-box internal assertions.

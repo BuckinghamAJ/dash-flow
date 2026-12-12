@@ -1,4 +1,4 @@
-When implementing work, always ingest `.agents/STANDARDS.md` to make sure code aligns with the project's standards.
+When implementing work, always ingest `.agents/STANDARDS.md` and `.agents/LANGUAGE.md` to make sure code aligns with the project's standards and ubiquitous language.
 
 After implementing code, always run Ty, Ruff, and pytest (which includes `tests/test_standards.py` enforcing the AST/architecture standards):
 

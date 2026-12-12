@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import NoReturn, Protocol
 
 import dash
 
+from dash_flow.client import (
+    AppClient,
+    connect_url,
+    extract_app_props,
+    from_app,
+    open_client,
+)
 from dash_flow.config import Config
+from dash_flow.engine import OutputChange, run_initial
 from dash_flow.errors import FlowAssertionError, ParseError
-from dash_flow.invoke import OutputChange, run_initial_callbacks
-from dash_flow.layout import component_props, props_from_trees
-from dash_flow.load import AppSession, attach, from_app, session
-from dash_flow.models import Children, JsonObj, JsonValue
-from dash_flow.pattern import canonical_id, split_target
-from dash_flow.state import SessionState, StatefulAppSession, overlay_tree
+from dash_flow.layout import Children, SessionState, extract_props, overlay_tree
+from dash_flow.parse import JsonObj, JsonValue, canonical_id, split_prop_path
 
 type Step = Callable[[Flow], Flow]
-_FLAT_PROP_TYPES = (str, int, float, bool, type(None))
 
 
 class DashFlowFactory(Protocol):
@@ -26,7 +29,7 @@ class DashFlowFactory(Protocol):
 
     def __call__(
         self,
-        target: dash.Dash | str | AppSession | None = None,
+        target: dash.Dash | str | AppClient | None = None,
         *,
         url: str | None = None,
         path: str = "/",
@@ -50,59 +53,30 @@ class Flow:
     so tests can branch freely from shared intermediate states.
     """
 
-    base_session: AppSession
+    base_client: AppClient
     state: SessionState = field(default_factory=SessionState)
     path: str = "/"
     page_trees: tuple[Children, ...] = ()
     last_changes: tuple[OutputChange, ...] = ()
-    last_not_run: tuple[str, ...] = ()
+    skipped_client_callbacks: tuple[str, ...] = ()
     history: tuple[StepRecord, ...] = ()
-    _props_cache: dict[str, JsonObj] | None = field(
-        default=None, init=False, repr=False, compare=False
-    )
 
     def __or__(self, step: Step) -> Flow:
         return step(self)
 
-    def app_session(self) -> AppSession:
-        return StatefulAppSession(
-            client=self.base_session.client,
-            app=self.base_session.app,
-            state=self.state,
-            base=self.base_session,
-        )
-
-    def cached_props(self) -> Mapping[str, JsonObj]:
-        """Current component props on the active page (plus shell), cached per Flow."""
-        if self._props_cache is not None:
-            return self._props_cache
-        if self.page_trees:
-            props = props_from_trees(overlay_tree(tree, self.state) for tree in self.page_trees)
-        else:
-            props = component_props(self.app_session(), path=self.path)
-        # Internal cache on frozen Flow; state and page_trees are immutable per instance.
-        object.__setattr__(self, "_props_cache", props)
-        return props
-
-    def with_cached_props(self, props: dict[str, JsonObj]) -> Flow:
-        """Attach a precomputed props snapshot to this Flow (internal optimization)."""
-        object.__setattr__(self, "_props_cache", props)
-        return self
-
-    def inherit_props_cache(self, source: Flow) -> Flow:
-        """Carry over an already-computed props cache from `source` when props are unchanged."""
-        if source._props_cache is not None:
-            object.__setattr__(self, "_props_cache", source._props_cache)
-        return self
+    def app_client(self) -> AppClient:
+        return self.base_client.with_state(self.state)
 
     def props(self) -> dict[str, JsonObj]:
         """Current component props on the active page (plus shell), overlaid with state."""
-        return dict(self.cached_props())
+        if self.page_trees:
+            return extract_props(overlay_tree(tree, self.state) for tree in self.page_trees)
+        return extract_app_props(self.app_client(), path=self.path)
 
-    def resolve(self, target: str) -> tuple[bool, JsonValue]:
+    def resolve(self, prop_path: str) -> tuple[bool, JsonValue]:
         """Resolve `"id.prop"` or nested `"id.prop.key.0"` against current page props."""
-        id_, prop, rest = split_target(target)
-        comp = self.cached_props().get(id_)
+        component_id, prop, rest = split_prop_path(prop_path)
+        comp = self.props().get(component_id)
         if comp is None:
             return False, None
         if prop not in comp:
@@ -111,21 +85,20 @@ class Flow:
             return False, None
         return _walk_path(comp[prop], list(rest))
 
-    def get(self, target: str) -> JsonValue:
+    def get(self, prop_path: str) -> JsonValue:
         """Read `"id.prop"` or nested `"id.prop.key.0"`, returning None if missing."""
-        return self.resolve(target)[1]
+        return self.resolve(prop_path)[1]
 
     def has_component(self, component_id: str | Mapping[str, JsonValue]) -> bool:
         """Whether `component_id` is currently mounted on the active page or shell."""
-        return canonical_id(component_id) in self.cached_props()
+        return canonical_id(component_id) in self.props()
 
     def record(self, description: str, summary: str) -> Flow:
-        """Return a new Flow with one trace entry appended."""
-        next_flow = replace(self, history=(*self.history, StepRecord(description, summary)))
-        return next_flow.inherit_props_cache(self)
+        """Return a new `Flow` with one trace entry appended."""
+        return replace(self, history=(*self.history, StepRecord(description, summary)))
 
     def fail(self, step_desc: str, detail: str) -> NoReturn:
-        """Raise FlowAssertionError with step context, diff, and full transition trace."""
+        """Raise `FlowAssertionError` with step context, diff, and full transition trace."""
         step_num = len(self.history) + 1
         lines = [
             f"FlowAssertionError at step {step_num}: {step_desc}",
@@ -166,36 +139,17 @@ def summarize_changes(changes: tuple[OutputChange, ...]) -> str:
     return ", ".join(f"{c.id}.{c.prop}={short_repr(c.after)}" for c in changes)
 
 
-def apply_prop_updates_if_flat(
-    prev_props: Mapping[str, JsonObj],
-    updates: Iterable[tuple[str, str, JsonValue]],
-) -> dict[str, JsonObj] | None:
-    """Incrementally update a props map when no update mounts/unmounts child components."""
-    next_props: dict[str, JsonObj] | None = None
-    for id_, prop, value in updates:
-        if prop == "children":
-            if not isinstance(value, _FLAT_PROP_TYPES):
-                return None
-            existing = (next_props or prev_props).get(id_)
-            if existing is not None and not isinstance(existing.get("children"), _FLAT_PROP_TYPES):
-                return None
-        if next_props is None:
-            next_props = dict(prev_props)
-        next_props[id_] = {**next_props.get(id_, {}), prop: value}
-    return next_props if next_props is not None else dict(prev_props)
-
-
-def apply_initial(current: Flow, *, description: str, run_initial: bool) -> Flow:
+def load_page(current: Flow, *, description: str, run_callbacks: bool) -> Flow:
     """Load `current.path` and optionally run `prevent_initial_call=False` callbacks."""
-    base = current.base_session
+    base = current.base_client
     page_tree = base.page_layout(current.path)
     trees: tuple[Children, ...] = (
-        (page_tree, base.raw_layout(current.path)) if base.is_multi_page() else (page_tree,)
+        (page_tree, base.shell_layout(current.path)) if base.is_multi_page() else (page_tree,)
     )
-    initial_props = props_from_trees(overlay_tree(tree, current.state) for tree in trees)
-    changes, blocked = (
-        run_initial_callbacks(current.app_session(), path=current.path, props=initial_props)
-        if run_initial
+    initial_props = extract_props(overlay_tree(tree, current.state) for tree in trees)
+    changes, skipped = (
+        run_initial(current.app_client(), path=current.path, page_props=initial_props)
+        if run_callbacks
         else ((), ())
     )
     next_state = (
@@ -203,54 +157,51 @@ def apply_initial(current: Flow, *, description: str, run_initial: bool) -> Flow
         if changes
         else current.state
     )
-    next_flow = replace(
+    return replace(
         current,
         state=next_state,
         page_trees=trees,
         last_changes=changes,
-        last_not_run=blocked,
+        skipped_client_callbacks=skipped,
         history=(*current.history, StepRecord(description, summarize_changes(changes))),
     )
-    if not changes:
-        return next_flow.with_cached_props(initial_props)
-    updated_props = apply_prop_updates_if_flat(
-        initial_props, ((c.id, c.prop, c.after) for c in changes)
-    )
-    if updated_props is not None:
-        return next_flow.with_cached_props(updated_props)
-    return next_flow
 
 
 def flow(
-    target: dash.Dash | str | AppSession | None = None,
+    target: dash.Dash | str | AppClient | None = None,
     *,
     url: str | None = None,
     path: str = "/",
     run_initial: bool = True,
 ) -> Flow:
-    """Start an immutable test Flow for an in-process Dash app, spec, session, or URL."""
+    """Start an immutable test `Flow` for an in-process Dash app, target, client, or URL."""
+    cfg = Config.load()
     if url is not None:
         if target is not None:
             raise ParseError("pass either target or url to flow, not both")
-        base, label = attach(url), f"url={url!r}"
+        base = connect_url(url, max_cascade_steps=cfg.max_cascade_steps)
+        label = f"url={url!r}"
     elif target is None:
-        cfg = Config.load()
         if cfg.url is not None:
-            base, label = attach(cfg.url), f"url={cfg.url!r}"
+            base = connect_url(cfg.url, max_cascade_steps=cfg.max_cascade_steps)
+            label = f"url={cfg.url!r}"
         elif cfg.app is not None:
-            base, label = session(cfg.app), repr(cfg.app)
+            base = open_client(cfg.app, max_cascade_steps=cfg.max_cascade_steps)
+            label = repr(cfg.app)
         else:
             raise ParseError(
-                "flow requires an app, module spec, AppSession, url=, or configured app/url"
+                "flow requires an app, module target, AppClient, url=, or configured app/url"
             )
     elif isinstance(target, dash.Dash):
-        base, label = from_app(target), repr(target.title or target.config.name)
+        base = from_app(target, max_cascade_steps=cfg.max_cascade_steps)
+        label = repr(target.title or target.config.name)
     elif isinstance(target, str):
-        base, label = session(target), repr(target)
+        base = open_client(target, max_cascade_steps=cfg.max_cascade_steps)
+        label = repr(target)
     else:
-        base, label = target, "session"
-    return apply_initial(
-        Flow(base_session=base, path=path),
+        base, label = target, "client"
+    return load_page(
+        Flow(base_client=base, path=path),
         description=f"flow({label}, path={path!r})",
-        run_initial=run_initial,
+        run_callbacks=run_initial,
     )

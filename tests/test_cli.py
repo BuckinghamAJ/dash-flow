@@ -1,21 +1,17 @@
-"""Golden-file tests: the saved JSON in tests/snapshots/ is the record of
-what good `dash-flow` output looks like.
+"""High-level CLI contract tests against `examples.app:app`."""
 
-Regenerate after intentional changes with:
-    DASH_FLOW_UPDATE_SNAPSHOTS=1 uv run pytest tests/test_cli.py
-"""
+from __future__ import annotations
 
 import io
-import os
+import json
 from contextlib import redirect_stdout
-from pathlib import Path
 
 import pytest
 
 from dash_flow import __version__, cli
+from dash_flow.parse import ComponentIdLike, JsonObj, JsonValue
 
 APP = "examples.app:app"
-SNAPDIR = Path(__file__).parent / "snapshots"
 
 
 def run_cli(*argv: str) -> tuple[int, str]:
@@ -25,49 +21,76 @@ def run_cli(*argv: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-def assert_golden(name: str, text: str) -> None:
-    path = SNAPDIR / name
-    if os.environ.get("DASH_FLOW_UPDATE_SNAPSHOTS"):
-        path.write_text(text)
-    assert text == path.read_text(), f"output does not match {path}"
+def find_node_by_id(tree: JsonValue, component_id: ComponentIdLike) -> JsonObj | None:
+    """Recursively locate a component node dict by its `id` in snapshot JSON."""
+    if isinstance(tree, dict):
+        if tree.get("id") == component_id:
+            return tree
+        children = tree.get("children")
+        if children is not None:
+            return find_node_by_id(children, component_id)
+    elif isinstance(tree, list):
+        for item in tree:
+            hit = find_node_by_id(item, component_id)
+            if hit is not None:
+                return hit
+    return None
 
 
 def test_pages_lists_every_registered_path() -> None:
     code, out = run_cli("pages", "--app", APP)
     assert code == 0
-    assert_golden("pages.json", out)
+    assert json.loads(out) == ["/", "/counter", "/data", "/filters"]
 
 
-@pytest.mark.parametrize(
-    ("path", "fmt", "golden"),
-    [
-        ("/", "tree", "snapshot_home_tree.json"),
-        ("/counter", "tree", "snapshot_counter_tree.json"),
-        ("/counter", "flat", "snapshot_counter_flat.json"),
-        ("/data", "tree", "snapshot_data_tree.json"),
-        ("/data", "flat", "snapshot_data_flat.json"),
-    ],
-)
-def test_snapshot_matches_golden(path: str, fmt: str, golden: str) -> None:
-    code, out = run_cli("snapshot", "--path", path, "--format", fmt, "--app", APP)
-    assert code == 0
-    assert_golden(golden, out)
+def test_snapshot_tree_contracts_across_pages() -> None:
+    code_home, out_home = run_cli("snapshot", "--path", "/", "--app", APP)
+    assert code_home == 0
+    home = json.loads(out_home)
+    assert home["type"] == "Div"
+    assert "Welcome" in out_home
+
+    code_counter, out_counter = run_cli("snapshot", "--path", "/counter", "--app", APP)
+    assert code_counter == 0
+    counter = json.loads(out_counter)
+    btn = find_node_by_id(counter, "counter-btn")
+    output = find_node_by_id(counter, "counter-output")
+    assert btn is not None
+    assert btn["n_clicks"] == 0
+    assert btn["triggers"] == [{"on": "n_clicks", "updates": ["counter-output.children"]}]
+    assert output is not None
+    assert output["text"] == "Clicks: 0"
+    assert output["updated_by"] == [{"prop": "children", "from": ["counter-btn.n_clicks"]}]
+
+    code_data, out_data = run_cli("snapshot", "--path", "/data", "--app", APP)
+    assert code_data == 0
+    data = json.loads(out_data)
+    dropdown = find_node_by_id(data, "data-dropdown")
+    graph = find_node_by_id(data, "data-graph")
+    assert dropdown is not None
+    assert dropdown["options"] == ["growth", "margin"]
+    assert dropdown["value"] == "growth"
+    assert dropdown["triggers"] == [{"on": "value", "updates": ["data-graph.figure"]}]
+    assert graph is not None
+    assert graph["updated_by"] == [{"prop": "figure", "from": ["data-dropdown.value"]}]
 
 
-def test_tree_is_the_default_format() -> None:
-    code, explicit = run_cli("snapshot", "--path", "/data", "--format", "tree", "--app", APP)
-    code, default = run_cli("snapshot", "--path", "/data", "--app", APP)
-    assert code == 0
-    assert default == explicit
-
-
-def test_callbacks_matches_golden() -> None:
+def test_callbacks_returns_sorted_graph_with_options_and_notes() -> None:
     code, out = run_cli("callbacks", "--app", APP)
     assert code == 0
-    assert_golden("callbacks.json", out)
+    items = json.loads(out)
+    outputs = [item["output"] for item in items]
+    assert outputs == sorted(outputs)
+    by_output = {item["output"]: item for item in items}
+    assert by_output["data-graph.figure"]["input_values"] == {
+        "data-dropdown.value": ["growth", "margin"]
+    }
+    assert by_output["data-graph.figure"]["clientside"] is False
+    assert by_output["_pages_dummy.children"]["clientside"] is True
+    assert "notes" in by_output["_pages_dummy.children"]
 
 
-def test_invoke_with_explicit_value_matches_golden() -> None:
+def test_invoke_with_explicit_value_and_defaults() -> None:
     code, out = run_cli(
         "invoke",
         "--output",
@@ -78,51 +101,36 @@ def test_invoke_with_explicit_value_matches_golden() -> None:
         APP,
     )
     assert code == 0
-    assert_golden("invoke_counter_set3.json", out)
+    assert json.loads(out) == {"counter-output": {"children": "Clicks: 3"}}
+
+    code_default, out_default = run_cli("invoke", "--output", "data-graph.figure", "--app", APP)
+    assert code_default == 0
+    fig = json.loads(out_default)["data-graph"]["figure"]
+    assert fig["layout"]["title"] == "Revenue growth (%)"
 
 
-def test_invoke_uses_current_values_when_not_set() -> None:
-    code, out = run_cli("invoke", "--output", "data-graph.figure", "--app", APP)
-    assert code == 0
-    # The dropdown starts on "growth"; the figure title must reflect that.
-    assert '"title": "Revenue growth (%)"' in out
+def test_invoke_unknown_output_and_clientside_fail_cleanly() -> None:
+    assert run_cli("invoke", "--output", "nope.children", "--app", APP)[0] == 1
+    assert run_cli("invoke", "--output", "_pages_dummy.children", "--app", APP)[0] == 1
 
 
-def test_invoke_parses_json_values() -> None:
-    code, out = run_cli(
-        "invoke",
-        "--output",
-        "counter-output.children",
-        "--set",
-        "counter-btn.n_clicks=5",
-        "--app",
-        APP,
-    )
-    assert code == 0
-    assert '"Clicks: 5"' in out
-
-
-def test_invoke_unknown_output_fails_cleanly() -> None:
-    code, _out = run_cli("invoke", "--output", "nope.children", "--app", APP)
-    assert code == 1
-
-
-def test_invoke_clientside_fails_cleanly() -> None:
-    code, _out = run_cli("invoke", "--output", "_pages_dummy.children", "--app", APP)
-    assert code == 1
-
-
-def test_set_matches_golden() -> None:
+def test_set_reports_before_after_and_skipped_client_callbacks() -> None:
     code, out = run_cli("set", "data-dropdown.value=margin", "--app", APP)
     assert code == 0
-    assert_golden("set_dropdown_margin.json", out)
+    payload = json.loads(out)
+    assert payload["changed"] == {"data-dropdown.value": {"from": "growth", "to": "margin"}}
+    assert payload["skipped_client_callbacks"] == []
+    assert len(payload["outputs"]) == 1
+    output = payload["outputs"][0]
+    assert output["id"] == "data-graph"
+    assert output["changed"] is True
+    assert output["after"]["layout"]["title"] == "Profit margin (%)"
 
-
-def test_set_reports_scalar_before_and_after() -> None:
-    code, out = run_cli("set", "counter-btn.n_clicks=3", "--app", APP)
-    assert code == 0
-    assert '"from": 0' in out
-    assert '"after": "Clicks: 3"' in out
+    code_cnt, out_cnt = run_cli("set", "counter-btn.n_clicks=3", "--app", APP)
+    assert code_cnt == 0
+    cnt_payload = json.loads(out_cnt)
+    assert cnt_payload["changed"] == {"counter-btn.n_clicks": {"from": 0, "to": 3}}
+    assert cnt_payload["outputs"][0]["after"] == "Clicks: 3"
 
 
 def test_set_without_triggered_callback_fails_cleanly() -> None:
@@ -130,17 +138,20 @@ def test_set_without_triggered_callback_fails_cleanly() -> None:
     assert code == 1
 
 
-def test_explore_matches_golden() -> None:
-    code, out = run_cli("explore", "data-dropdown.value", "--app", APP)
-    assert code == 0
-    assert_golden("explore_dropdown.json", out)
-
-
 def test_explore_collects_every_option() -> None:
     code, out = run_cli("explore", "data-dropdown.value", "--app", APP)
     assert code == 0
-    assert '"growth"' in out
-    assert '"margin"' in out
+    items = json.loads(out)
+    assert [item["set"] for item in items] == [
+        {"data-dropdown.value": "growth"},
+        {"data-dropdown.value": "margin"},
+    ]
+    assert all("skipped_client_callbacks" in item for item in items)
+    titles = [
+        item["outputs"]["data-graph.figure"]["data-graph"]["figure"]["layout"]["title"]
+        for item in items
+    ]
+    assert titles == ["Revenue growth (%)", "Profit margin (%)"]
 
 
 def test_explore_without_options_fails_cleanly() -> None:

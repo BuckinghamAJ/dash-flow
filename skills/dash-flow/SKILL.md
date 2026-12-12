@@ -9,16 +9,15 @@ Run `dash-flow` (or its short alias `dflow`, or `uv run dash-flow` in a `uv` pro
 
 ## Target App Selection
 - Default: `DASH_FLOW_APP` / `[tool.dash-flow].app` in `pyproject.toml`, else `./app.py` (`app`).
-- Module spec: `--app pkg.module:app`
+- Module target: `--app pkg.module:app`
 - Running server: `--url http://localhost:8050` or `export DASH_FLOW_URL=http://localhost:8050` (supports all commands except `pages` and `health`).
-- CI flags: `-q`/`--quiet` (suppress stderr notices), `--compact` (single-line JSON), `health --strict` (fail on warnings).
+- CLI flags: `-q`/`--quiet` (suppress stderr notices), `--compact` (single-line JSON), `health --strict` (fail on warnings).
 
 ## Commands
 ```sh
 dash-flow health [--strict]                                   # Verify app imports, pages load, callback IDs exist (exit 1 on fail)
 dash-flow pages                                               # List registered page paths
 dash-flow snapshot --path /data                               # Page UI tree: component types, IDs, props, triggers, updated_by
-dash-flow snapshot --path /data --format flat                 # Flat list of components with role (input|output|state|static)
 dash-flow snapshot --path /data --frontend                    # Include style and className props
 dash-flow callbacks                                           # List callbacks: output, inputs, state, input_values (from options), notes
 dash-flow set <id>.<prop>=<val>                               # Change input, run triggered callbacks, return diff (before/after)
@@ -42,4 +41,4 @@ Commands auto-attach when a daemon is running for the target app.
 1. Run `dash-flow health` after edits to catch broken IDs, missing defaults, or import errors immediately.
 2. Run `dash-flow snapshot --path <path>` to inspect component IDs and callback wiring before editing.
 3. Verify callback logic with `dash-flow set` or `dash-flow explore` instead of starting a browser.
-4. Dict IDs & pattern matching (`MATCH`/`ALL`/`ALLSMALLER`) work directly via JSON IDs (e.g. `dflow set '{"type":"filter-select","index":0}.value=east'`). Clientside callbacks are flagged in `callbacks`/`not_run` and cannot be executed by `dash-flow`.
+4. Dict IDs & pattern matching (`MATCH`/`ALL`/`ALLSMALLER`) work directly via JSON IDs (e.g. `dflow set '{"type":"filter-select","index":0}.value=east'`). Clientside callbacks are flagged in `callbacks`/`skipped_client_callbacks` and cannot be executed by `dash-flow`.

@@ -1,36 +1,23 @@
-"""A persistent daemon: one warm app, one session, found via a state file.
+"""A persistent daemon: one warm app, one session, found via a state file."""
 
-`dash-flow serve` loads the app once and answers commands over localhost HTTP, so
-repeated `dash-flow` calls skip the import cost and share a session — the client-side
-value model a browser tab would hold. The daemon reloads the app and resets the
-session whenever the app's source files change.
-
-The daemon never serves the app to a browser; it is only a control server for
-`dash-flow` commands, which auto-attach when a daemon is up and run in-process when
-it is not.
-"""
-
-from dash_flow.daemon.client import try_connect
-from dash_flow.daemon.discovery import (
+from dash_flow.commands import Command, Request, SessionAction
+from dash_flow.daemon.client import (
+    HttpDaemonConnection,
     log_path,
     source_fingerprint,
     state_path,
+    try_connect,
     write_state,
 )
-from dash_flow.daemon.protocol import (
-    Command,
-    DaemonConnection,
-    DaemonInfo,
-    Request,
-    Response,
-    SessionAction,
-)
-from dash_flow.daemon.serve import ServeAction, ServeResult, serve
+from dash_flow.daemon.protocol import DaemonCommand, DaemonInfo, DaemonRequest, Response
+from dash_flow.daemon.server import ServeAction, ServeResult, serve
 
 __all__ = [
     "Command",
-    "DaemonConnection",
+    "DaemonCommand",
     "DaemonInfo",
+    "DaemonRequest",
+    "HttpDaemonConnection",
     "Request",
     "Response",
     "ServeAction",

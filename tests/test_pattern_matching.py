@@ -10,13 +10,14 @@ from pathlib import Path
 import dash
 import pytest
 from dash import ALL, ALLSMALLER, MATCH, Input, Output, State, ctx, dcc, html, no_update
+from test_cli import find_node_by_id
 
 from dash_flow import cli
+from dash_flow.client import from_app, open_client
+from dash_flow.engine import apply_change, invoke
 from dash_flow.errors import CallbackNotFoundError
-from dash_flow.health import has_failures, run_checks
-from dash_flow.invoke import InputSetting, apply_setting, invoke
-from dash_flow.load import from_app, session
-from dash_flow.pattern import WildcardKind, has_wildcard, wildcard_kind
+from dash_flow.inspect import has_failures, run_checks
+from dash_flow.parse import PropChange
 from dash_flow.testing import (
     DashFlowFactory,
     click,
@@ -413,25 +414,25 @@ clientside_callback(
 )
 """
     )
-    spec = str(app_file)
+    target = str(app_file)
 
-    code, snap_out = _run_cli("snapshot", "--format", "flat", "--app", spec)
+    code, snap_out = _run_cli("snapshot", "--app", target)
     assert code == 0
-    rows = {row["id"]: row for row in json.loads(snap_out)}
-    filter0 = rows['{"index":0,"type":"filter"}']
-    assert "input" in filter0["role"]
-    assert "out" in json.dumps(filter0["callbacks"])
+    tree = json.loads(snap_out)
+    filter0 = find_node_by_id(tree, {"type": "filter", "index": 0})
+    assert filter0 is not None
+    assert "out" in json.dumps(filter0["triggers"])
 
-    code, set_out = _run_cli("set", '{"type": "filter", "index": 1}.value=north', "--app", spec)
+    code, set_out = _run_cli("set", '{"type": "filter", "index": 1}.value=north', "--app", target)
     assert code == 0
     set_payload = json.loads(set_out)
     outputs = {item["id"]: item["after"] for item in set_payload["outputs"]}
     assert outputs['{"index":1,"type":"out"}'] == "row=north"
     assert outputs["summary"] == "all=north,north"
-    assert len(set_payload["not_run"]) == 1
-    assert "cs-out" in set_payload["not_run"][0]
+    assert len(set_payload["skipped_client_callbacks"]) == 1
+    assert "cs-out" in set_payload["skipped_client_callbacks"][0]
 
-    code, explore_out = _run_cli("explore", '{"index":0,"type":"filter"}.value', "--app", spec)
+    code, explore_out = _run_cli("explore", '{"index":0,"type":"filter"}.value', "--app", target)
     assert code == 0
     explore_items = json.loads(explore_out)
     assert [item["set"]['{"index":0,"type":"filter"}.value'] for item in explore_items] == [
@@ -439,14 +440,14 @@ clientside_callback(
         "south",
     ]
 
-    code, cb_out = _run_cli("callbacks", "--app", spec)
+    code, cb_out = _run_cli("callbacks", "--app", target)
     assert code == 0
     callbacks = {item["output"]: item for item in json.loads(cb_out)}
     assert "notes" not in callbacks["summary.children"]
     assert "notes" not in callbacks['{"index":["MATCH"],"type":"out"}.children']
     assert callbacks['{"index":["MATCH"],"type":"cs-out"}.children']["clientside"] is True
 
-    code, health_out = _run_cli("health", "--app", spec)
+    code, health_out = _run_cli("health", "--app", target)
     assert code == 0
     health_payload = json.loads(health_out)
     assert health_payload["ok"] is True
@@ -479,7 +480,7 @@ app = dash.Dash(__name__, use_pages=True, pages_folder={str(pages_dir)!r})
 app.layout = dash.html.Div([dash.page_container])
 """
         )
-        dup_checks = run_checks(session(str(dup_file)))
+        dup_checks = run_checks(open_client(str(dup_file)))
         assert has_failures(dup_checks)
         assert any('{"index":0,"type":"dup"}' in c.message for c in dup_checks)
     finally:
@@ -577,18 +578,18 @@ def test_direct_invoke_ambiguous_match_settings_raises() -> None:
     def update_row(value: str) -> str:
         return f"val:{value}"
 
-    sess = from_app(app)
+    client = from_app(app)
     with pytest.raises(CallbackNotFoundError, match="ambiguous"):
         invoke(
-            sess,
+            client,
             '{"index":["MATCH"],"type":"out"}.children',
-            settings=(
-                InputSetting('{"index":0,"type":"filter"}', "value", "A"),
-                InputSetting('{"index":1,"type":"filter"}', "value", "B"),
+            changes=(
+                PropChange('{"index":0,"type":"filter"}', "value", "A"),
+                PropChange('{"index":1,"type":"filter"}', "value", "B"),
             ),
         )
 
-    res = apply_setting(sess, InputSetting('{"type": "filter", "index": 0}', "value", "A"))
+    res = apply_change(client, PropChange('{"type": "filter", "index": 0}', "value", "A"))
     assert [(c.id, c.after) for c in res.outputs] == [('{"index":0,"type":"out"}', "val:A")]
 
 
@@ -619,40 +620,25 @@ def test_initial_load_mixed_all_and_plain_output_with_zero_all_matches(
     )
 
 
-def test_wildcard_kind_none_and_non_wildcard_none_token() -> None:
-    assert wildcard_kind(["MATCH"]) is WildcardKind.MATCH
-    assert wildcard_kind(["ALL"]) is WildcardKind.ALL
-    assert wildcard_kind(["ALLSMALLER"]) is WildcardKind.ALLSMALLER
-    assert wildcard_kind(["NONE"]) is WildcardKind.NONE
-    assert wildcard_kind("plain") is WildcardKind.NONE
-    assert not has_wildcard({"type": "x", "mode": ["NONE"]})
-
-
-def test_input_setting_canonicalizes_id_and_concrete_dict_index_lookup() -> None:
-    setting = InputSetting('{"type": "btn", "index": 0}', "n_clicks", 1)
-    assert setting.id == '{"index":0,"type":"btn"}'
-
-    app = dash.Dash("pm_concrete_dict_index")
+def test_concrete_dict_id_fires_callback(dash_flow: DashFlowFactory) -> None:
+    app = dash.Dash("pm_concrete_dict")
     app.layout = html.Div(
         [
             html.Button("Go", id={"type": "btn", "index": 0}, n_clicks=0),
-            html.Div("idle", id="out"),
+            html.Div("idle", id={"type": "x", "mode": "NONE"}),
         ]
     )
 
     @app.callback(
-        Output("out", "children"),
+        Output({"type": "x", "mode": "NONE"}, "children"),
         Input({"type": "btn", "index": 0}, "n_clicks"),
         prevent_initial_call=True,
     )
     def on_click(clicks: int) -> str:
         return f"clicks:{clicks}"
 
-    sess = from_app(app)
-    index = sess.callback_index()
-    assert sess.callback_index() is index
-    assert ('{"index":0,"type":"btn"}', "n_clicks") in index.trigger_index
-    assert not index.wildcard_by_prop
-
-    result = apply_setting(sess, setting)
-    assert [(c.id, c.after) for c in result.outputs] == [("out", "clicks:1")]
+    (
+        dash_flow(app)
+        | click({"type": "btn", "index": 0})
+        | expect('{"mode":"NONE","type":"x"}.children', "clicks:1")
+    )

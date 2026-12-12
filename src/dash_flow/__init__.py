@@ -1,6 +1,6 @@
 """Headless inspection of Dash apps over their own JSON endpoints."""
 
-from dash_flow.load import AppSession, load_app, session
+from dash_flow.client import AppClient, connect_url, from_app, load_app, open_client
 
-__all__ = ["AppSession", "load_app", "session"]
-__version__ = "0.3.2"
+__all__ = ["AppClient", "connect_url", "from_app", "load_app", "open_client"]
+__version__ = "0.4.0"

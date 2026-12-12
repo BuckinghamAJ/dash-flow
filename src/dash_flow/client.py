@@ -1,10 +1,4 @@
-"""Talk to a Dash app through Dash's own JSON endpoints, two ways.
-
-In-process: the app's Flask instance is driven with a test client, so every
-operation is a plain function call. Attached: the same three endpoints are
-called over HTTP on a running server. Both speak the same small protocol, so
-everything above `AppSession` works either way.
-"""
+"""Talk to a Dash app through Dash's own JSON endpoints, in-process or over HTTP."""
 
 from __future__ import annotations
 
@@ -16,6 +10,7 @@ import sys
 import urllib.error
 import urllib.request
 from collections import deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -26,7 +21,7 @@ from flask.testing import FlaskClient
 from pydantic_core import from_json, to_json
 from werkzeug.test import TestResponse
 
-from dash_flow.config import Config
+from dash_flow.config import DEFAULT_MAX_CASCADE_STEPS, Config
 from dash_flow.errors import (
     AppLoadError,
     CallbackNotFoundError,
@@ -34,22 +29,21 @@ from dash_flow.errors import (
     ParseError,
     TransportError,
 )
-from dash_flow.models import (
-    CallbackBody,
-    CallbackIndex,
-    CallbackResponse,
-    CallbackSpec,
+from dash_flow.layout import (
     Children,
     ComponentNode,
-    JsonObj,
-    JsonValue,
-    PageInfo,
-    PropRef,
+    SessionState,
+    extract_props,
     iter_nodes,
+    overlay_tree,
     parse_tree,
 )
+from dash_flow.parse import JsonObj, JsonValue
+from dash_flow.types import Callback, CallbackRequest, CallbackResponse, PageInfo, PropRef
 
 logger = logging.getLogger(__name__)
+
+HTTP_TIMEOUT = 30.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +58,7 @@ class HttpResult:
 
 
 class Transport(Protocol):
-    """How an AppSession reaches the app: Flask test client or real HTTP."""
+    """How an `AppClient` reaches the app: Flask test client or real HTTP."""
 
     def get(self, path: str) -> HttpResult: ...
 
@@ -91,11 +85,11 @@ class InProcessTransport:
 
 
 @dataclass(frozen=True, slots=True)
-class _HttpTransport:
+class HttpTransport:
     """Attached: real HTTP to a running Dash server."""
 
     base_url: str
-    timeout: float = 30.0
+    timeout: float = HTTP_TIMEOUT
 
     def get(self, path: str) -> HttpResult:
         return self._request(path)
@@ -138,80 +132,72 @@ def _server_error(resp: HttpResult) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class AppSession:
-    """A Dash app plus everything needed to query it.
+class AppClient:
+    """Client for talking to a Dash app and overlaying optional `SessionState`."""
 
-    `app` is the imported module only for in-process sessions; over HTTP some
-    things (the page registry) are not reachable.
-    """
-
-    client: Transport
+    transport: Transport
     app: dash.Dash | None = None
-    _deps_cache: tuple[CallbackSpec, ...] | None = field(
+    state: SessionState = field(default_factory=SessionState)
+    max_cascade_steps: int = DEFAULT_MAX_CASCADE_STEPS
+    _callbacks_cache: tuple[Callback, ...] | None = field(
         default=None, init=False, repr=False, compare=False
     )
-    _index_cache: CallbackIndex | None = field(default=None, init=False, repr=False, compare=False)
-    _nav_cache: CallbackSpec | None = field(default=None, init=False, repr=False, compare=False)
-    _nav_checked: bool = field(default=False, init=False, repr=False, compare=False)
 
-    def dependencies_tuple(self) -> tuple[CallbackSpec, ...]:
-        """Cached tuple of registered callbacks (avoids repeated WSGI fetches and validation)."""
-        if self._deps_cache is not None:
-            return self._deps_cache
-        raw = _check(self.client.get("/_dash-dependencies"), "reading callbacks").get_json()
-        specs = tuple(CallbackSpec.model_validate(dep) for dep in _as_list(raw))
-        # Internal cache on frozen session; app callback graph is immutable per session.
-        object.__setattr__(self, "_deps_cache", specs)
-        return specs
+    def with_state(self, state: SessionState) -> AppClient:
+        """Return a new `AppClient` sharing transport and cached callbacks with `state`."""
+        next_client = AppClient(
+            transport=self.transport,
+            app=self.app,
+            state=state,
+            max_cascade_steps=self.max_cascade_steps,
+        )
+        if self._callbacks_cache is not None:
+            # Share immutable callback tuple across stateful views without re-fetching.
+            object.__setattr__(next_client, "_callbacks_cache", self._callbacks_cache)
+        return next_client
 
-    def callback_index(self) -> CallbackIndex:
-        """Cached trigger, mount, and state index built from `dependencies_tuple()`."""
-        if self._index_cache is not None:
-            return self._index_cache
-        index = CallbackIndex.from_deps(self.dependencies_tuple())
-        # Internal cache on frozen session; app callback graph is immutable per session.
-        object.__setattr__(self, "_index_cache", index)
-        return index
+    def callbacks(self) -> tuple[Callback, ...]:
+        """Every registered callback: output, inputs, state, flags (cached per client)."""
+        if self._callbacks_cache is not None:
+            return self._callbacks_cache
+        raw = _check(self.transport.get("/_dash-dependencies"), "reading callbacks").get_json()
+        parsed = tuple(Callback.model_validate(item) for item in _as_list(raw))
+        # Internal cache on frozen AppClient; callback graph is fixed per app instance.
+        object.__setattr__(self, "_callbacks_cache", parsed)
+        return parsed
 
-    def dependencies(self) -> list[CallbackSpec]:
-        """Every registered callback: output, inputs, state, flags."""
-        return list(self.dependencies_tuple())
-
-    def raw_layout(self, path: str = "/") -> ComponentNode:
-        """The layout the app serves. For multi-page apps this is only the shell."""
+    def _raw_shell_layout(self, path: str = "/") -> ComponentNode:
         raw = _check(
-            self.client.get(f"/_dash-layout?path={path}"), f"reading layout {path}"
+            self.transport.get(f"/_dash-layout?path={path}"), f"reading layout {path}"
         ).get_json()
         tree = parse_tree(raw)
         if not isinstance(tree, ComponentNode):
             raise ParseError("layout is not a single component")
         return tree
 
-    def call_callback(self, body: CallbackBody) -> CallbackResponse:
-        """POST one callback to /_dash-update-component."""
-        resp = self.client.post("/_dash-update-component", body.to_wire())
+    def shell_layout(self, path: str = "/") -> ComponentNode:
+        """The app shell layout overlaid with `self.state`."""
+        return cast("ComponentNode", overlay_tree(self._raw_shell_layout(path), self.state))
+
+    def call_callback(self, request: CallbackRequest) -> CallbackResponse:
+        """POST one callback to `/_dash-update-component`."""
+        resp = self.transport.post("/_dash-update-component", request.to_wire())
         if resp.status_code == 204:
-            return CallbackResponse.model_construct(outputs={}, prevented=True)
+            return CallbackResponse(outputs={}, prevented=True)
         if resp.status_code != 200:
             detail = _server_error(resp)
-            raise TransportError(f"callback {body.output} failed ({resp.status_code}): {detail}")
-        payload = resp.get_json()
-        if not isinstance(payload, dict):
-            raise ParseError(f"callback {body.output} returned no JSON object")
-        response_data = payload.get("response")
-        if isinstance(response_data, dict):
-            return CallbackResponse.model_construct(outputs=response_data, prevented=False)
-        return CallbackResponse.model_validate(payload)
+            raise TransportError(f"callback {request.output} failed ({resp.status_code}): {detail}")
+        return CallbackResponse.from_wire(resp.get_json())
 
-    def pages(self) -> list[PageInfo]:
-        """Registered pages (dash.page_registry), sorted by path."""
+    def pages(self) -> tuple[PageInfo, ...]:
+        """Registered pages (`dash.page_registry`), sorted by path."""
         if self.app is None:
             raise AppLoadError(
                 "page listing needs the app imported in-process (--app); "
                 "a running server does not expose its page registry"
             )
         if not getattr(self.app, "use_pages", False):
-            return []
+            return ()
         infos = [
             PageInfo(
                 path=page["path"],
@@ -220,57 +206,38 @@ class AppSession:
             )
             for page in dash.page_registry.values()
         ]
-        return sorted(infos, key=lambda info: info.path)
+        return tuple(sorted(infos, key=lambda info: info.path))
 
     def is_multi_page(self) -> bool:
         """Whether the app uses Dash's multi-page `_pages_content` callback."""
-        if self._nav_checked:
-            return self._nav_cache is not None
-        try:
-            self.find_callback()
-        except CallbackNotFoundError:
-            return False
-        return True
+        return any("_pages_content" in cb.output for cb in self.callbacks())
 
-    def find_callback(self, output: str | None = None) -> CallbackSpec:
-        """Find a callback by its output id. Exact match first, then substring.
-
-        With no argument, returns the internal multi-page navigation callback
-        (the one that fills `_pages_content`), or raises if there is none.
-        """
-        deps = self.dependencies_tuple()
+    def find_callback(self, output: str | None = None) -> Callback:
+        """Find a callback by its output id (exact match first, then substring)."""
+        all_callbacks = self.callbacks()
         if output is None:
-            if not self._nav_checked:
-                nav = next((dep for dep in deps if "_pages_content" in dep.output), None)
-                # Internal cache on frozen session to avoid rescanning dependencies.
-                object.__setattr__(self, "_nav_cache", nav)
-                object.__setattr__(self, "_nav_checked", True)
-            if self._nav_cache is None:
+            nav = next((cb for cb in all_callbacks if "_pages_content" in cb.output), None)
+            if nav is None:
                 raise CallbackNotFoundError("no pages callback: this is not a multi-page app")
-            return self._nav_cache
-        matches: list[CallbackSpec] = []
-        for dep in deps:
-            if dep.output == output:
-                return dep
-            if output in dep.output:
-                matches.append(dep)
+            return nav
+        matches: list[Callback] = []
+        for cb in all_callbacks:
+            if cb.output == output:
+                return cb
+            if output in cb.output:
+                matches.append(cb)
         if not matches:
             raise CallbackNotFoundError(f"no callback found for output {output!r}")
         if len(matches) > 1:
-            names = ", ".join(dep.output for dep in matches)
+            names = ", ".join(cb.output for cb in matches)
             raise CallbackNotFoundError(f"output {output!r} is ambiguous: {names}")
         return matches[0]
 
-    def all_page_paths(self) -> list[str]:
-        """Every page path we can reach.
-
-        In-process this is the page registry (or `["/"]` for single-page apps).
-        Over HTTP the registry is not reachable, so paths are discovered from
-        `href` links in the layouts.
-        """
+    def all_page_paths(self) -> tuple[str, ...]:
+        """Every reachable page path (page registry in-process, `href` crawl over HTTP)."""
         if self.app is not None:
             pages = self.pages()
-            return [page.path for page in pages] if pages else ["/"]
+            return tuple(page.path for page in pages) if pages else ("/",)
         seen: set[str] = {"/"}
         queue = deque(["/"])
         found: list[str] = []
@@ -293,31 +260,28 @@ class AppSession:
                 if target not in seen:
                     seen.add(target)
                     queue.append(target)
-        return sorted(found)
+        return tuple(sorted(found))
 
     def page_layout(self, path: str = "/") -> Children:
-        """The layout of one page, resolved by navigating (running the pages
-        callback with the pathname). Falls back to the raw layout for
-        single-page apps."""
+        """Layout of one page overlaid with `self.state`."""
         try:
             nav = self.find_callback()
         except CallbackNotFoundError:
-            return self.raw_layout(path)
+            return overlay_tree(self._raw_shell_layout(path), self.state)
 
-        inputs = (
-            PropRef.model_construct(id="_pages_location", prop="pathname", value=path),
-            PropRef.model_construct(id="_pages_location", prop="search", value=""),
-        )
-        body = CallbackBody(
+        request = CallbackRequest(
             output=nav.output,
-            inputs=inputs,
+            inputs=(
+                PropRef(id="_pages_location", prop="pathname", value=path),
+                PropRef(id="_pages_location", prop="search", value=""),
+            ),
             state=(),
             changed_prop_ids=("_pages_location.pathname",),
         )
-        response = self.call_callback(body)
+        response = self.call_callback(request)
         page = response.outputs.get("_pages_content")
         content = page.get("children") if isinstance(page, dict) else None
-        return parse_tree(content)
+        return overlay_tree(parse_tree(content), self.state)
 
 
 def _as_list(raw: JsonValue) -> list[JsonValue]:
@@ -326,45 +290,39 @@ def _as_list(raw: JsonValue) -> list[JsonValue]:
     return raw
 
 
-def load_app(spec: str | None = None) -> dash.Dash:
-    """Import the app and return its Dash instance.
-
-    `spec` is "module:variable" or "path/to/file.py:variable".
-    Default: `DASH_FLOW_APP` / `[tool.dash-flow].app`, else `app.py` in the current folder.
-    """
-    effective_spec = spec if spec is not None else Config.load().app
+def load_app(app_target: str | None = None) -> dash.Dash:
+    """Import the app and return its `dash.Dash` instance."""
+    effective_target = app_target if app_target is not None else Config.load().app
     variable = "app"
-    if effective_spec and ":" in effective_spec:
-        effective_spec, _, variable = effective_spec.rpartition(":")
-    if not effective_spec:
+    if effective_target and ":" in effective_target:
+        effective_target, _, variable = effective_target.rpartition(":")
+    if not effective_target:
         if not Path("app.py").is_file():
             raise AppLoadError(
                 "no app.py in the current folder; pass --app MODULE:VAR, "
                 "e.g. --app examples.app:app"
             )
-        effective_spec = "app.py"
+        effective_target = "app.py"
 
-    module = _import_spec(effective_spec)
+    module = _import_target(effective_target)
     obj = getattr(module, variable, None)
     if not isinstance(obj, dash.Dash):
         raise AppLoadError(
-            f"{effective_spec}:{variable} is not a Dash app"
+            f"{effective_target}:{variable} is not a Dash app"
             + ("" if obj is None else f" (got {type(obj).__name__})")
         )
     return obj
 
 
-def _import_spec(spec: str) -> ModuleType:
+def _import_target(target: str) -> ModuleType:
     """Import by module path or by file path (with or without .py)."""
-    candidate = Path(spec)
+    candidate = Path(target)
     if candidate.suffix == ".py" or candidate.is_file():
         return _import_file(candidate)
-    # Module-style spec: the app's folder must be importable even when dash-flow
-    # runs from an installed console script.
     cwd = str(Path.cwd())
     if cwd not in sys.path:
         sys.path.insert(0, cwd)
-    return importlib.import_module(spec)
+    return importlib.import_module(target)
 
 
 def _import_file(path: Path) -> ModuleType:
@@ -386,17 +344,42 @@ def _import_file(path: Path) -> ModuleType:
     return module
 
 
-def from_app(app: dash.Dash) -> AppSession:
-    """Wrap an already-imported Dash instance in an in-process AppSession."""
-    return AppSession(client=InProcessTransport(app.server.test_client()), app=app)
+def from_app(app: dash.Dash, *, max_cascade_steps: int | None = None) -> AppClient:
+    """Wrap an already-imported Dash instance in an in-process `AppClient`."""
+    steps = max_cascade_steps if max_cascade_steps is not None else Config.load().max_cascade_steps
+    return AppClient(
+        transport=InProcessTransport(app.server.test_client()),
+        app=app,
+        max_cascade_steps=steps,
+    )
 
 
-def session(spec: str | None = None) -> AppSession:
-    """Load the app spec and return a ready AppSession (in-process)."""
-    return from_app(load_app(spec))
+def open_client(
+    app_target: str | None = None, *, max_cascade_steps: int | None = None
+) -> AppClient:
+    """Load `app_target` and return an in-process `AppClient`."""
+    return from_app(load_app(app_target), max_cascade_steps=max_cascade_steps)
 
 
-def attach(url: str, *, timeout: float | None = None) -> AppSession:
+def connect_url(url: str, *, max_cascade_steps: int | None = None) -> AppClient:
     """Connect to a running Dash server over HTTP."""
-    effective_timeout = timeout if timeout is not None else Config.load().http_timeout
-    return AppSession(client=_HttpTransport(url.rstrip("/"), timeout=effective_timeout))
+    steps = max_cascade_steps if max_cascade_steps is not None else Config.load().max_cascade_steps
+    return AppClient(transport=HttpTransport(url.rstrip("/")), max_cascade_steps=steps)
+
+
+def _iter_component_trees(client: AppClient, *, path: str | None = None) -> Iterator[Children]:
+    if path is not None:
+        yield client.page_layout(path)
+    else:
+        for page_path in client.all_page_paths():
+            try:
+                yield client.page_layout(page_path)
+            except DashFlowError as error:
+                logger.warning("skipping unreachable page %s: %s", page_path, error)
+    if client.is_multi_page():
+        yield client.shell_layout(path if path is not None else "/")
+
+
+def extract_app_props(client: AppClient, *, path: str | None = None) -> dict[str, JsonObj]:
+    """`{component_id: props}` for every component on `path` (or every reachable page)."""
+    return extract_props(_iter_component_trees(client, path=path))

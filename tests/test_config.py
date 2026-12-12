@@ -1,4 +1,4 @@
-"""Tests for centralized configuration, env/pyproject precedence, and CI ergonomics."""
+"""Tests for centralized configuration, env/pyproject precedence, and CLI flags."""
 
 from __future__ import annotations
 
@@ -11,12 +11,10 @@ from dash import Input, Output, dcc, html
 from test_cli import APP, run_cli
 
 from dash_flow import cli
-from dash_flow.arguments import Arguments
-from dash_flow.config import Config
-from dash_flow.daemon.protocol import Command
-from dash_flow.errors import AppLoadError, CallbackCycleError, ConfigError, ParseError
-from dash_flow.invoke import apply_set
-from dash_flow.load import from_app, load_app
+from dash_flow.client import from_app
+from dash_flow.config import DEFAULT_MAX_CASCADE_STEPS, Config
+from dash_flow.engine import apply_change
+from dash_flow.errors import CallbackCycleError, ConfigError
 from dash_flow.testing import DashFlowFactory, expect
 
 
@@ -24,19 +22,13 @@ def test_config_defaults() -> None:
     cfg = Config.load()
     assert cfg.app is None
     assert cfg.url is None
-    assert cfg.max_cascade_steps == 50
-    assert cfg.http_timeout == 30.0
-    assert cfg.daemon_startup_timeout == 15.0
-    assert cfg.daemon_call_timeout == 300.0
-    assert cfg.quiet is False
-    assert cfg.health_strict is False
-    assert cfg.compact is False
+    assert cfg.max_cascade_steps == DEFAULT_MAX_CASCADE_STEPS
 
 
 def test_pyproject_and_env_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
-        '[tool.dash-flow]\napp = "toml.app:app"\nmax_cascade_steps = 12\nhttp_timeout = 12.5\n',
+        '[tool.dash-flow]\napp = "toml.app:app"\nmax_cascade_steps = 12\n',
         encoding="utf-8",
     )
     nested = tmp_path / "sub" / "pkg"
@@ -45,18 +37,12 @@ def test_pyproject_and_env_precedence(tmp_path: Path, monkeypatch: pytest.Monkey
     from_toml = Config.load(cwd=nested)
     assert from_toml.app == "toml.app:app"
     assert from_toml.max_cascade_steps == 12
-    assert from_toml.http_timeout == 12.5
 
     monkeypatch.setenv("DASH_FLOW_APP", "env.app:app")
     monkeypatch.setenv("DASH_FLOW_MAX_CASCADE_STEPS", "75")
-    monkeypatch.setenv("DASH_FLOW_DAEMON_STARTUP_TIMEOUT", "22.5")
-    monkeypatch.setenv("DASH_FLOW_DAEMON_CALL_TIMEOUT", "120.0")
     from_env = Config.load(cwd=nested)
     assert from_env.app == "env.app:app"
     assert from_env.max_cascade_steps == 75
-    assert from_env.http_timeout == 12.5
-    assert from_env.daemon_startup_timeout == 22.5
-    assert from_env.daemon_call_timeout == 120.0
 
 
 @pytest.mark.parametrize(
@@ -65,10 +51,6 @@ def test_pyproject_and_env_precedence(tmp_path: Path, monkeypatch: pytest.Monkey
         ("DASH_FLOW_MAX_CASCADE_STEPS", "0"),
         ("DASH_FLOW_MAX_CASCADE_STEPS", "-1"),
         ("DASH_FLOW_MAX_CASCADE_STEPS", "abc"),
-        ("DASH_FLOW_HTTP_TIMEOUT", "0"),
-        ("DASH_FLOW_DAEMON_STARTUP_TIMEOUT", "-5"),
-        ("DASH_FLOW_DAEMON_CALL_TIMEOUT", "0"),
-        ("DASH_FLOW_QUIET", "maybe"),
     ],
 )
 def test_invalid_env_raises_config_error(
@@ -114,13 +96,12 @@ def test_max_cascade_steps_env_var_controls_engine(monkeypatch: pytest.MonkeyPat
     def s3(v: int) -> str:
         return f"done:{v}"
 
-    sess = from_app(app)
     monkeypatch.setenv("DASH_FLOW_MAX_CASCADE_STEPS", "2")
     with pytest.raises(CallbackCycleError, match="exceeded 2 steps"):
-        apply_set(sess, "n0.data=1")
+        apply_change(from_app(app), "n0.data=1")
 
     monkeypatch.setenv("DASH_FLOW_MAX_CASCADE_STEPS", "5")
-    res = apply_set(sess, "n0.data=1")
+    res = apply_change(from_app(app), "n0.data=1")
     assert res.outputs[-1].after == "done:3"
 
 
@@ -141,10 +122,8 @@ def test_dash_flow_app_env_and_pyproject_work_with_cli_serve_and_fixture(
     )
     monkeypatch.chdir(tmp_path)
 
-    # Zero-arg dash_flow() picks up [tool.dash-flow].app
     dash_flow() | expect("greeting.children", "hello-cfg")
 
-    # CLI without --app picks up [tool.dash-flow].app
     code, out = run_cli("snapshot")
     assert code == 0
     assert "hello-cfg" in out
@@ -158,11 +137,9 @@ def test_dash_flow_app_env_and_pyproject_work_with_cli_serve_and_fixture(
         encoding="utf-8",
     )
 
-    # DASH_FLOW_APP overrides pyproject.toml
     monkeypatch.setenv("DASH_FLOW_APP", str(app_file_2))
     dash_flow() | expect("env-greeting.children", "from-env-app")
 
-    # Serve uses DASH_FLOW_APP without passing --app
     assert cli.main(["serve"]) == 0
     try:
         code, snap_out = run_cli("snapshot")
@@ -179,15 +156,10 @@ def test_cli_app_overrides_configured_url(monkeypatch: pytest.MonkeyPatch) -> No
     assert json.loads(out) == ["/", "/counter", "/data", "/filters"]
 
 
-def test_quiet_flag_and_env_suppress_notice_but_keep_errors(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+def test_quiet_flag_suppresses_notice_but_keeps_errors(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     code, _out = run_cli("-q", "pages", "--app", APP)
-    assert code == 0
-    assert capsys.readouterr().err == ""
-
-    monkeypatch.setenv("DASH_FLOW_QUIET", "1")
-    code, _out = run_cli("pages", "--app", APP)
     assert code == 0
     assert capsys.readouterr().err == ""
 
@@ -196,7 +168,7 @@ def test_quiet_flag_and_env_suppress_notice_but_keep_errors(
     assert "error:" in capsys.readouterr().err
 
 
-def test_health_strict_treats_warnings_as_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_strict_treats_warnings_as_failures() -> None:
     code, out = run_cli("health", "--app", APP)
     assert code == 0
     assert json.loads(out)["ok"] is True
@@ -205,40 +177,19 @@ def test_health_strict_treats_warnings_as_failures(monkeypatch: pytest.MonkeyPat
     assert strict_code == 1
     assert json.loads(strict_out)["ok"] is False
 
-    monkeypatch.setenv("DASH_FLOW_HEALTH_STRICT", "true")
-    env_code, env_out = run_cli("health", "--app", APP)
-    assert env_code == 1
-    assert json.loads(env_out)["ok"] is False
 
-
-def test_compact_flag_and_env_output_single_line_json(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_compact_flag_outputs_single_line_json() -> None:
     code, out = run_cli("--compact", "pages", "--app", APP)
     assert code == 0
     assert out == '["/","/counter","/data","/filters"]\n'
 
-    monkeypatch.setenv("DASH_FLOW_COMPACT", "1")
-    env_code, env_out = run_cli("pages", "--app", APP)
-    assert env_code == 0
-    assert env_out == '["/","/counter","/data","/filters"]\n'
 
-
-def test_arguments_from_cli_and_missing_default_app(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_serve_rejects_url_and_missing_default_app_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    args = cli._parse(["snapshot", "--path", "/data"])
-    merged = Arguments.from_cli(args, Config(quiet=True, compact=True))
-    assert merged.command is Command.SNAPSHOT
-    assert merged.app == str((tmp_path / "app.py").resolve())
-    assert merged.url is None
-    assert merged.quiet is True
-    assert merged.compact is True
+    assert cli.main(["serve", "--url", "http://x"]) == 1
+    assert "--url" in capsys.readouterr().err
 
-    with pytest.raises(ParseError, match="either --app or --url"):
-        Arguments.from_cli(cli._parse(["pages", "--app", "a:app", "--url", "http://x"]), Config())
-
-    with pytest.raises(ParseError, match="--url cannot be used with serve"):
-        Arguments.from_cli(cli._parse(["serve", "--url", "http://x"]), Config())
-
-    with pytest.raises(AppLoadError, match="cannot find"):
-        load_app(merged.app)
+    assert cli.main(["pages"]) == 1
+    assert "app.py" in capsys.readouterr().err

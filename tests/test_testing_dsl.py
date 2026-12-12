@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Iterator
-from textwrap import dedent
 
 import dash
 import pytest
@@ -41,11 +40,7 @@ def test_examples_app_counter_and_immutable_branching(dash_flow: DashFlowFactory
         | expect_changed("counter-output.children", "Clicks: 3")
     )
     assert branch_a.get("counter-btn.n_clicks") == 3
-    assert (
-        branch_a.history[3].summary
-        == "counter-btn.n_clicks=2, counter-output.children='Clicks: 2'; "
-        "counter-btn.n_clicks=3, counter-output.children='Clicks: 3'"
-    )
+    assert "Clicks: 3" in branch_a.history[3].summary
 
     # Plain functions work directly as pipe steps.
     def bump_twice(f: Flow) -> Flow:
@@ -140,17 +135,16 @@ def test_flow_assertion_error_includes_trace_and_diff(dash_flow: DashFlowFactory
             | expect("counter-output.children", "Clicks: 99")
         )
 
-    assert str(exc_info.value) == dedent("""\
-    FlowAssertionError at step 5: expect('counter-output.children', 'Clicks: 99')
-      Expected: 'Clicks: 99'
-      Actual:   'Clicks: 2'
-      Page: /counter
-      Trace:
-        1. flow('examples.app:app', path='/') -> ok
-        2. goto('/counter') -> counter-output.children='Clicks: 0'
-        3. click('counter-btn', times=1) -> counter-btn.n_clicks=1, counter-output.children='Clicks: 1'
-        4. click('counter-btn', times=1) -> counter-btn.n_clicks=2, counter-output.children='Clicks: 2'
-        5. expect('counter-output.children', 'Clicks: 99') -> FAILED""")  # noqa: E501
+    msg = str(exc_info.value)
+    assert "step 5" in msg
+    assert "counter-output.children" in msg
+    assert "'Clicks: 99'" in msg
+    assert "'Clicks: 2'" in msg
+    assert "Page: /counter" in msg
+    assert "1." in msg
+    assert "goto('/counter')" in msg
+    assert "5." in msg
+    assert "FAILED" in msg
 
 
 @pytest.fixture

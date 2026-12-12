@@ -5,8 +5,8 @@ import json
 from contextlib import redirect_stdout
 
 from dash_flow import cli
-from dash_flow.health import has_failures, run_checks
-from dash_flow.load import session
+from dash_flow.client import open_client
+from dash_flow.inspect import has_failures, run_checks
 
 BROKEN_APP = """
 import dash
@@ -25,13 +25,13 @@ def update(value):
 def test_broken_app_fails(tmp_path) -> None:
     broken = tmp_path / "broken.py"
     broken.write_text(BROKEN_APP)
-    checks = run_checks(session(str(broken)))
+    checks = run_checks(open_client(str(broken)))
     assert has_failures(checks)
     assert any("does-not-exist" in c.message for c in checks)
 
 
 def test_example_app_is_healthy() -> None:
-    checks = run_checks(session("examples.app:app"))
+    checks = run_checks(open_client("examples.app:app"))
     assert not has_failures(checks)
 
 
@@ -95,7 +95,7 @@ app = dash.Dash(
 app.layout = html.Div([dcc.Store(id="shell-store", data={{}}), dash.page_container])
 """
         )
-        checks = run_checks(session(str(app_file)))
+        checks = run_checks(open_client(str(app_file)))
         assert not has_failures(checks)
     finally:
         dash.page_registry.clear()

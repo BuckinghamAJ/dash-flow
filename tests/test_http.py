@@ -1,12 +1,15 @@
-"""Attach mode: the same output over real HTTP to a running Dash server."""
+"""Attach mode: the same behavior over real HTTP to a running Dash server."""
+
+from __future__ import annotations
 
 import io
+import json
 import threading
 from collections.abc import Iterator
 from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
-from test_cli import assert_golden, run_cli
+from test_cli import find_node_by_id, run_cli
 from werkzeug.serving import make_server
 
 from dash_flow import cli
@@ -37,16 +40,26 @@ def server_url() -> Iterator[str]:
         thread.join()
 
 
-def test_snapshot_over_http_matches_golden(server_url: str) -> None:
+def test_snapshot_over_http(server_url: str) -> None:
     code, out = run_cli("snapshot", "--path", "/counter", "--url", server_url)
     assert code == 0
-    assert_golden("snapshot_counter_tree.json", out)
+    tree = json.loads(out)
+    btn = find_node_by_id(tree, "counter-btn")
+    output = find_node_by_id(tree, "counter-output")
+    assert btn is not None
+    assert btn["n_clicks"] == 0
+    assert output is not None
+    assert output["text"] == "Clicks: 0"
 
 
-def test_callbacks_over_http_matches_golden(server_url: str) -> None:
+def test_callbacks_over_http(server_url: str) -> None:
     code, out = run_cli("callbacks", "--url", server_url)
     assert code == 0
-    assert_golden("callbacks.json", out)
+    callbacks = {item["output"]: item for item in json.loads(out)}
+    assert "counter-output.children" in callbacks
+    assert callbacks["data-graph.figure"]["input_values"] == {
+        "data-dropdown.value": ["growth", "margin"]
+    }
 
 
 def test_invoke_over_http(server_url: str) -> None:
@@ -60,7 +73,7 @@ def test_invoke_over_http(server_url: str) -> None:
         server_url,
     )
     assert code == 0
-    assert '"counter-output"' in out
+    assert json.loads(out) == {"counter-output": {"children": "Clicks: 3"}}
 
 
 def test_url_env_var_is_honored(server_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
