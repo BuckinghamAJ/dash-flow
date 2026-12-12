@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 from functools import lru_cache
 from itertools import chain
+from types import MappingProxyType
 from typing import cast
 
 from dash_flow.errors import ParseError
@@ -66,29 +67,32 @@ def _dump_canonical(obj: Mapping[str, JsonValue]) -> str:
 
 
 @lru_cache(maxsize=1024)
-def _parse_json_dict(stripped: str) -> tuple[tuple[tuple[str, JsonValue], ...], str] | None:
+def _cached_dict_str(raw: str) -> tuple[Mapping[str, JsonValue], str] | None:
+    stripped = raw.strip()
+    if not (stripped.startswith("{") and stripped.endswith("}")):
+        return None
     try:
         parsed = json.loads(stripped)
     except json.JSONDecodeError:
         return None
     if not isinstance(parsed, dict):
         return None
-    return tuple(parsed.items()), _dump_canonical(parsed)
+    return MappingProxyType(parsed), _dump_canonical(parsed)
 
 
-def _cached_dict_str(raw: str) -> tuple[tuple[tuple[str, JsonValue], ...], str] | None:
-    stripped = raw.strip()
-    if not (stripped.startswith("{") and stripped.endswith("}")):
-        return None
-    return _parse_json_dict(stripped)
+def _dict_view(raw_id: ComponentIdLike) -> Mapping[str, JsonValue] | None:
+    if isinstance(raw_id, str):
+        cached = _cached_dict_str(raw_id)
+        return cached[0] if cached is not None else None
+    return raw_id
 
 
 def parse_dict_id(raw_id: ComponentIdLike) -> JsonObj | None:
     """Parse a dict component ID or JSON object string into a plain dict, else None."""
-    if isinstance(raw_id, Mapping):
-        return dict(raw_id)
-    cached = _cached_dict_str(raw_id)
-    return dict(cached[0]) if cached is not None else None
+    if isinstance(raw_id, str):
+        cached = _cached_dict_str(raw_id)
+        return dict(cached[0]) if cached is not None else None
+    return dict(raw_id)
 
 
 def canonical_id(raw_id: ComponentIdLike) -> str:
@@ -109,7 +113,7 @@ def wire_id(raw_id: ComponentIdLike) -> str | JsonObj:
 
 def has_wildcard(raw_id: ComponentIdLike, kinds: frozenset[WildcardKind] = WILDCARD_ANY) -> bool:
     """Whether `raw_id` is a dict ID containing any wildcard in `kinds`."""
-    parsed = parse_dict_id(raw_id)
+    parsed = _dict_view(raw_id)
     if parsed is None:
         return False
     return any(wildcard_kind(val) in kinds for val in parsed.values())
@@ -252,10 +256,10 @@ def matches_template(
     binding: Mapping[str, JsonValue] | None = None,
 ) -> bool:
     """Whether `concrete_id` matches `template_id` under an optional `MATCH` binding."""
-    t_dict = parse_dict_id(template_id)
+    t_dict = _dict_view(template_id)
     if t_dict is None:
         return canonical_id(template_id) == canonical_id(concrete_id)
-    c_dict = parse_dict_id(concrete_id)
+    c_dict = _dict_view(concrete_id)
     if c_dict is None or t_dict.keys() != c_dict.keys():
         return False
     active = binding or {}
@@ -284,10 +288,10 @@ MISSING = object()
 
 def matches_trigger_template(template_id: ComponentIdLike, concrete_id: str) -> bool:
     """Whether `concrete_id` can trigger `template_id` (fixed keys match, same keys)."""
-    t_dict = parse_dict_id(template_id)
+    t_dict = _dict_view(template_id)
     if t_dict is None:
         return canonical_id(template_id) == canonical_id(concrete_id)
-    c_dict = parse_dict_id(concrete_id)
+    c_dict = _dict_view(concrete_id)
     if c_dict is None or t_dict.keys() != c_dict.keys():
         return False
     return all(
@@ -299,10 +303,10 @@ def matches_trigger_template(template_id: ComponentIdLike, concrete_id: str) -> 
 
 def extract_match_binding(template_id: ComponentIdLike, concrete_id: str) -> ConcreteBinding | None:
     """Extract sorted `(key, value)` pairs for `MATCH` wildcards, or None on mismatch."""
-    t_dict = parse_dict_id(template_id)
+    t_dict = _dict_view(template_id)
     if t_dict is None:
         return () if canonical_id(template_id) == canonical_id(concrete_id) else None
-    c_dict = parse_dict_id(concrete_id)
+    c_dict = _dict_view(concrete_id)
     if c_dict is None or t_dict.keys() != c_dict.keys():
         return None
     pairs: list[tuple[str, JsonValue]] = []
@@ -319,8 +323,8 @@ def extract_match_binding(template_id: ComponentIdLike, concrete_id: str) -> Con
 
 def extract_allsmaller_values(template_id: ComponentIdLike, concrete_id: str) -> JsonObj:
     """Return `{key: concrete_val}` for every `ALLSMALLER` key on a matched template."""
-    t_dict = parse_dict_id(template_id)
-    c_dict = parse_dict_id(concrete_id)
+    t_dict = _dict_view(template_id)
+    c_dict = _dict_view(concrete_id)
     if t_dict is None or c_dict is None:
         return {}
     return {
